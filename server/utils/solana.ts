@@ -1,47 +1,41 @@
-// Minimal Solana JSON-RPC helpers (no SDK needed for read-only calls).
-const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
-const TOKEN_2022_PROGRAM = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
-export const WSOL_MINT = 'So11111111111111111111111111111111111111112'
+import { readWalletBalances } from '../lib/balances.js'
+import { isValidSolanaAddress } from '../../utils/exitmath.js'
+import { isU64Amount } from '../../utils/jupiter-quote.js'
 
 async function rpc(method: string, params: any[]) {
-  const url = useRuntimeConfig().solanaRpcUrl
-  let lastErr: any
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const url = useRuntimeConfig().solanaRpcUrl || process.env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com'
+  for (let attempt = 0; ; attempt++) {
     try {
-      const res: any = await $fetch(url, { method: 'POST', body: { jsonrpc: '2.0', id: 1, method, params }, timeout: 20000 })
-      if (res.error) throw new Error(res.error.message)
-      return res.result
-    } catch (e) {
-      lastErr = e
-      await new Promise((r) => setTimeout(r, 700 * (attempt + 1)))
+      let body = await $fetch<string>(url, { method: 'POST', responseType: 'text', retry: 0,
+        body: { jsonrpc: '2.0', id: 1, method, params }, timeout: 10000 })
+      // The account header contains an unquoted u64. Preserve it before JSON rounds it.
+      if (method === 'getAccountInfo') body = body.replace(/("lamports"\s*:\s*)(\d+)(?=\s*[,}])/g, '$1"$2"')
+      const res = JSON.parse(body)
+      if (res.error) {
+        const code = res.error.code
+        const status = code === 429 ? 429 : code === -32005 || code === -32603 ? 503 : 400
+        throw Object.assign(new Error('Solana request failed'), { status })
+      }
+      const value = res.result?.value
+      if (method === 'getAccountInfo') {
+        // An explicit null means that this address has no native account.
+        if (value === null || (isValidSolanaAddress(value?.owner) && isU64Amount(value?.lamports))) return value
+        throw new Error('Missing account header')
+      }
+      if (!Array.isArray(value)) throw new Error('Missing balance data')
+      return value
+    } catch (e: any) {
+      const status = e.response?.status ?? e.status
+      if (attempt || (status && status < 500)) throw new Error('Wallet data is unavailable')
+      await new Promise(resolve => setTimeout(resolve, 500))
     }
   }
-  throw createError({ statusCode: 502, statusMessage: 'Solana RPC request failed', data: { message: String(lastErr?.message || lastErr) } })
 }
 
-export type Holding = { mint: string; amount: number; decimals: number; native?: boolean }
-
-// SOL balance + every fungible token the wallet holds (both token programs).
-export async function getHoldings(owner: string): Promise<Holding[]> {
-  const [lamports, legacy, t22] = await Promise.all([
-    rpc('getBalance', [owner]),
-    rpc('getTokenAccountsByOwner', [owner, { programId: TOKEN_PROGRAM }, { encoding: 'jsonParsed' }]),
-    rpc('getTokenAccountsByOwner', [owner, { programId: TOKEN_2022_PROGRAM }, { encoding: 'jsonParsed' }]).catch(() => ({ value: [] })),
-  ])
-  const byMint = new Map<string, Holding>()
-  for (const acc of [...(legacy?.value || []), ...(t22?.value || [])]) {
-    const info = acc?.account?.data?.parsed?.info
-    const ta = info?.tokenAmount
-    if (!info?.mint || !ta) continue
-    const amount = Number(ta.uiAmountString ?? ta.uiAmount ?? 0)
-    if (!(amount > 0)) continue
-    if (ta.decimals === 0 && amount <= 1) continue // almost certainly an NFT
-    const prev = byMint.get(info.mint)
-    if (prev) prev.amount += amount
-    else byMint.set(info.mint, { mint: info.mint, amount, decimals: ta.decimals })
+export async function getHoldings(owner: string) {
+  const balances = await readWalletBalances(owner, rpc)
+  if (!balances) {
+    throw createError({ statusCode: 502, statusMessage: 'Solana could not read this wallet. Try again later.' })
   }
-  const out = [...byMint.values()]
-  const sol = (lamports?.value ?? 0) / 1e9
-  if (sol > 0) out.unshift({ mint: WSOL_MINT, amount: sol, decimals: 9, native: true })
-  return out
+  return balances
 }

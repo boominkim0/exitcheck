@@ -1,0 +1,55 @@
+{
+  "lamports": "0",
+  "tokenAccounts": [
+    {
+      "account": { "data": { "parsed": { "info": {
+        "mint": "11111111111111111111111111111112",
+        "state": "initialized",
+        "tokenAmount": { "amount": "60000000", "decimals": 6 }
+      } } } }
+    },
+    {
+      "account": { "data": { "parsed": { "info": {
+        "mint": "11111111111111111111111111111112",
+        "state": "initialized",
+        "tokenAmount": { "amount": "40000000", "decimals": 6 }
+      } } } }
+    },
+    {
+      "account": { "data": { "parsed": { "info": {
+        "mint": "11111111111111111111111111111113",
+        "state": "initialized",
+        "tokenAmount": { "amount": "8000000", "decimals": 6 }
+      } } } }
+    }
+  ],
+  "marketAttributes": [
+    {
+      "address": "11111111111111111111111111111113",
+      "symbol": "UNPRICED",
+      "name": "Unpriced Token",
+      "price_usd": null
+    },
+    {
+      "address": "11111111111111111111111111111112",
+      "symbol": "SAMPLE",
+      "name": "Sample Token",
+      "coingecko_coin_id": "practice-sample",
+      "price_usd": "1.00",
+      "total_reserve_in_usd": "200.00",
+      "volume_usd": { "h24": "50.00" }
+    }
+  ],
+  "globalMarkets": [
+    { "id": "practice-sample", "total_volume": 250 }
+  ],
+  "poolDetails": {
+    "11111111111111111111111111111112": {
+      "poolsAvailable": true,
+      "pools": [
+        { "address": "11111111111111111111111111111114", "name": "Sample pool A", "reserveUsd": 160, "volume24hUsd": 40 },
+        { "address": "11111111111111111111111111111115", "name": "Sample pool B", "reserveUsd": 40, "volume24hUsd": 10 }
+      ]
+    }
+  }
+}

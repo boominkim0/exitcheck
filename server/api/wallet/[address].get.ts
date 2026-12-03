@@ -1,83 +1,76 @@
-import { estimateExit, isStable, isValidSolanaAddress } from '~/utils/exitmath.js'
+import { marketNumber, isValidSolanaAddress } from '../../../utils/exitmath.js'
+import { USDC_MINT } from '../../lib/balances.js'
+import { applyGlobalVolumes, priceHolding } from '../../lib/price-holding.js'
 
 const MAX_TOKENS = 600
+const MARKET_IDS_PER_REQUEST = 250
 const QUOTE_TOP_N = 8
 const QUOTE_MIN_USD = 25
 
-export default defineEventHandler(async (event) => {
+export default defineEventHandler(async event => {
   const address = getRouterParam(event, 'address') || ''
   if (!isValidSolanaAddress(address)) {
-    throw createError({ statusCode: 400, statusMessage: 'That does not look like a Solana wallet address.' })
+    throw createError({ statusCode: 400, statusMessage: 'Enter a valid public Solana wallet address.' })
   }
 
-  // 1) Solana: what does this wallet hold?
-  const holdings = await getHoldings(address)
-  const truncated = holdings.length > MAX_TOKENS
+  const { holdings, nativeLamports, stakeAccountLamports, tokenProgramAccount, partial: balancesPartial,
+    missingBalanceSources, skippedAccounts, singleUnitOmissions } = await getHoldings(address)
   const list = holdings.slice(0, MAX_TOKENS)
+  const holdingsByMint = new Map(list.map(h => [h.mint, h]))
+  const priceMints = [...holdingsByMint.keys()]
+  if (!holdingsByMint.has(USDC_MINT) && list.some(h => !h.nonTransferable)) priceMints.push(USDC_MINT)
+  // Spend limited price slots on the sale first, then other balances, then quote conversion.
+  const pricePriority = (mint: string) => {
+    const holding = holdingsByMint.get(mint)
+    if (!holding) return 2
+    return holding.nonTransferable ? 1 : 0
+  }
+  const { market, failed, retryAtByMint } = await cgTokensMulti('solana', priceMints, pricePriority)
+  // All batches share a limit. A pause for conversion-only USDC matters if a holding was also blocked.
+  const heldPriceLimited = list.some(h => retryAtByMint?.has(h.mint))
+  let marketRetryAt = heldPriceLimited ? Math.max(...retryAtByMint.values()) : 0
+  const usdcPrice = marketNumber(market.get(USDC_MINT)?.price_usd)
+  const tokens = list.map(h => ({
+    ...priceHolding(h, market.get(h.mint), failed.has(h.mint)),
+    globalVolume24hUsd: null as number | null,
+    quote: null as null | { receivedUsd: number; outAmount: string; hops: number },
+  }))
+  tokens.sort((a, b) => (b.paperUsd ?? 0) - (a.paperUsd ?? 0))
 
-  // 2) CoinGecko: price, pool liquidity and 24h volume for every token
-  const market = await cgTokensMulti('solana', list.map((h) => h.mint))
+  const saleCandidates = tokens.filter(t => !t.nonTransferable)
+  const listed = saleCandidates.filter(t => typeof t.cgId === 'string' && t.cgId && (t.paperUsd ?? 0) >= 1)
+  const ids = [...new Set<string>(listed.map(t => t.cgId))]
+  // Spend the shared request budget on the largest holdings first. Sort only
+  // inside each group so the same set of IDs can reuse its cached response.
+  for (let i = 0; i < ids.length; i += MARKET_IDS_PER_REQUEST) {
+    const group = ids.slice(i, i + MARKET_IDS_PER_REQUEST).sort()
+    const path = `/coins/markets?vs_currency=usd&per_page=${MARKET_IDS_PER_REQUEST}&ids=${encodeURIComponent(group.join(','))}`
+    const rows = await cgCore(path, 300000, Array.isArray).catch(error => {
+      marketRetryAt = Math.max(marketRetryAt, error?.data?.retryAt ?? 0)
+      return null
+    })
+    const requested = new Set(group)
+    applyGlobalVolumes(listed.filter(t => requested.has(t.cgId)), rows)
+  }
+  const volumeCoverage = { found: listed.filter(t => t.globalVolume24hUsd !== null).length, eligible: listed.length }
 
-  const tokens = list.map((h) => {
-    const m = market.get(h.mint)
-    const priceUsd = m?.price_usd != null ? Number(m.price_usd) : null
-    const reserveUsd = m?.total_reserve_in_usd != null ? Number(m.total_reserve_in_usd) : 0
-    const hasMarket = priceUsd != null && priceUsd > 0
-    const paperUsd = hasMarket ? h.amount * (priceUsd as number) : 0
-    const stable = isStable(h.mint)
-    const est = stable ? { received: paperUsd, lossPct: 0 } : estimateExit(paperUsd, reserveUsd)
-    return {
-      mint: h.mint,
-      native: !!h.native,
-      symbol: h.native ? 'SOL' : (m?.symbol || h.mint.slice(0, 4) + '…'),
-      name: h.native ? 'Solana' : (m?.name || 'Unknown token'),
-      image: m?.image_url && m.image_url !== 'missing.png' ? m.image_url : null,
-      decimals: h.decimals,
-      amount: h.amount,
-      priceUsd,
-      paperUsd,
-      reserveUsd,
-      volume24hUsd: m?.volume_usd?.h24 != null ? Number(m.volume_usd.h24) : 0,
-      fdvUsd: m?.fdv_usd != null ? Number(m.fdv_usd) : null,
-      hasMarket,
-      stable,
-      cgId: h.native ? 'solana' : (m?.coingecko_coin_id || null),
-      globalVolume24hUsd: 0,
-      estimate: est,
-      quote: null as null | { receivedUsd: number; lossPct: number; hops: number },
+  if (usdcPrice) {
+    const candidates = saleCandidates.filter(t => t.mint !== USDC_MINT && (t.paperUsd ?? 0) >= QUOTE_MIN_USD).slice(0, QUOTE_TOP_N)
+    for (let i = 0; i < candidates.length; i += 3) {
+      await Promise.all(candidates.slice(i, i + 3).map(async t => {
+        const q = await jupiterSellQuote(t.mint, holdingsByMint.get(t.mint)!.rawAmount)
+        const usd = q && marketNumber(q.receivedUsdc * usdcPrice)
+        if (q && usd !== null) t.quote = { receivedUsd: usd, outAmount: q.outAmount, hops: q.hops }
+      }))
     }
-  })
-
-  tokens.sort((a, b) => b.paperUsd - a.paperUsd)
-
-  // 2b) CoinGecko: global 24h volume (all exchanges) for listed coins, so a
-  // token that is thin on Solana but busy on exchanges is not called worthless
-  const listed = tokens.filter((t) => t.cgId && t.paperUsd >= 1)
-  const ids = [...new Set(listed.map((t) => t.cgId as string))].slice(0, 250)
-  if (ids.length) {
-    const rows: any[] = await cgCore(`/coins/markets?vs_currency=usd&per_page=250&ids=${ids.join(',')}`, 5 * 60_000).catch(() => [])
-    const vol = new Map((rows || []).map((r) => [r.id, Number(r.total_volume) || 0]))
-    for (const t of listed) t.globalVolume24hUsd = vol.get(t.cgId as string) || 0
   }
-
-  // 3) Verify the biggest positions with a live sell quote (best effort)
-  const toQuote = tokens.filter((t) => t.hasMarket && !t.stable && t.paperUsd >= QUOTE_MIN_USD).slice(0, QUOTE_TOP_N)
-  await Promise.all(
-    toQuote.map(async (t) => {
-      const q = await jupiterSellQuote(t.mint, t.amount, t.decimals)
-      if (!q) return
-      const receivedUsd = Math.min(q.receivedUsdc, t.paperUsd)
-      t.quote = { receivedUsd, lossPct: t.paperUsd > 0 ? Math.max(0, 1 - receivedUsd / t.paperUsd) : 0, hops: q.hops }
-    }),
-  )
-
-  return {
-    address,
-    fetchedAt: new Date().toISOString(),
-    source: cgSource(),
-    truncated,
-    partial: (market.failed || 0) > 0,
-    holdingsCount: holdings.length,
-    tokens,
-  }
+  const retryTime = marketRetryAt > 0 ? new Date(marketRetryAt).toJSON() : null
+  return { address, fetchedAt: new Date().toISOString(), source: cgSource(),
+    nativeLamports, balancesPartial, missingBalanceSources, skippedAccounts, singleUnitOmissions,
+    ...(stakeAccountLamports !== undefined && { stakeAccountLamports }),
+    ...(tokenProgramAccount && { tokenProgramAccount }),
+    ...(retryTime && { marketRetryAt: retryTime }),
+    volumeCoverage, volumePartial: volumeCoverage.found < volumeCoverage.eligible,
+    truncated: holdings.length > MAX_TOKENS, holdingsCount: holdings.length,
+    partial: tokens.some(t => t.priceRequestFailed), tokens }
 })

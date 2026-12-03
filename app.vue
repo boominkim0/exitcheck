@@ -1,379 +1,783 @@
 <script setup>
-import { exitForPortion, gradeOf, summarize, daysOfVolume, isValidSolanaAddress } from '~/utils/exitmath.js'
+import { compareSaleSizes, gradeOf, daysOfVolume, exclusionReason, isValidSolanaAddress, marketNumber, POOL_RETURN_TARGET, splitSaleEstimates, SWAP_FEE } from '~/utils/exitmath.js'
+import { formatMoney, formatAmount, formatMarketRetry, formatNativeFeeNote, formatPercent, formatPoolSaleLimit, formatSaleAmount, moneyGroups, resultHeading } from '~/utils/display.js'
+import { findTokens } from '~/utils/find-tokens.js'
+import { currencyLabels, languages, messages, translate } from '~/utils/messages.js'
+import { walletCoverage } from '~/utils/wallet-coverage.js'
+import { parseRecent, withRecent, RECENT_KEY, shortAddress } from '~/utils/recent-wallets.js'
+import { linkedSalePortion, practiceSearch, stopWalletHistory, updateWalletHistory, walletPageFromSearch, walletSearch } from '~/utils/wallet-link.js'
+import { parseWalletInput } from '~/utils/wallet-input.js'
+import { USDC_MINT } from '~/utils/jupiter-quote.js'
+import { WalletLookup } from '~/utils/wallet-lookup.js'
+import { loadTokenDetails } from '~/utils/token-details.js'
+import { saveResultCard } from '~/utils/result-card.js'
+import { downloadWalletCsv } from '~/utils/wallet-csv.js'
+import TradingVolume from '~/components/TradingVolume.vue'
+import PoolComparison from '~/components/PoolComparison.vue'
+import TokenSaleAmount from '~/components/TokenSaleAmount.vue'
+import WalletCheckComparison from '~/components/WalletCheckComparison.vue'
+import { makePracticeWallet } from '~/demo/practice-wallet.js'
+import sample from '~/demo/wallet.json'
 
 const SAMPLES = [
-  { label: 'Memecoin whale', address: '6QJzieMYfp7yr3EdrePaQoG3Ghxs2wM98xSLRu8Xh56U' },
-  { label: 'Tokenized-stock trader', address: '4gtnFprfzM2CRtRZeh8BuscNFTKvkvF4Cfzb1uneuAJs' },
-  { label: 'Stocks and stablecoins', address: 'E9LBfA9FkqXnNF86WqN4fQJmDNUEevJruvGUJ1tPDA8E' },
+  { letter: 'A', address: '6QJzieMYfp7yr3EdrePaQoG3Ghxs2wM98xSLRu8Xh56U' },
+  { letter: 'B', address: '4gtnFprfzM2CRtRZeh8BuscNFTKvkvF4Cfzb1uneuAJs' },
+  { letter: 'C', address: 'E9LBfA9FkqXnNF86WqN4fQJmDNUEevJruvGUJ1tPDA8E' },
 ]
+const GRADES = [
+  ['paper', 'gradePaper', 'paperBody'], ['hard', 'gradeHard', 'hardBody'],
+  ['exchange', 'gradeExchange', 'exchangeBody'], ['haircut', 'gradeHaircut', 'haircutBody'],
+  ['cash', 'gradeCash', 'cashBody'], ['nomarket', 'gradeMissing', 'missingBody'],
+]
+const DUST = 1
 
-const GRADE_COPY = {
-  cash: { title: 'Sells like cash', blurb: 'Plenty of buyers. You would get almost exactly what your wallet shows.' },
-  haircut: { title: 'Sells at a small discount', blurb: 'There are buyers, but a sale this size would push the price down a little.' },
-  exchange: { title: 'Needs an exchange to sell well', blurb: 'On Solana alone there are not enough buyers, but these tokens also trade on big exchanges. To get this price you would first have to move them to an exchange account.' },
-  hard: { title: 'Hard to sell at this size', blurb: 'Not enough buyers for the amount you hold. Selling it all at once would cost you a big chunk.' },
-  paper: { title: 'Mostly paper value', blurb: 'A price shows on screen, but almost no money is waiting to buy. You would get a small fraction, or nothing.' },
-  nomarket: { title: 'No market found', blurb: 'No price and no trading pool. These are often spam airdrops. They count as zero. Do not click links inside them.' },
-}
-
-const CURRENCY_LABELS = { usd: 'USD $', eur: 'EUR €', gbp: 'GBP £', krw: 'KRW ₩', jpy: 'JPY ¥', cad: 'CAD $', aud: 'AUD $', brl: 'BRL R$', inr: 'INR ₹', ngn: 'NGN ₦', php: 'PHP ₱', myr: 'MYR RM', try: 'TRY ₺', idr: 'IDR Rp', vnd: 'VND ₫' }
+const language = ref('en')
+const t = (key, values) => translate(language.value, key, values)
+useHead(() => ({
+  title: t('pageTitle'),
+  htmlAttrs: { lang: languages[language.value].locale },
+  meta: [{ name: 'description', content: t('intro') }],
+}))
 
 const input = ref('')
-const loading = ref(false)
-const loadStep = ref(0)
-const error = ref('')
-const wallet = ref(null)
+const lookup = reactive(new WalletLookup((address, signal) => $fetch(`/api/wallet/${address}`, { retry: 0, signal })))
+const { wallet, loading, error } = toRefs(lookup)
+const practice = computed(() => wallet.value?.practice === true)
+const addressInput = ref(null)
+const stopButton = ref(null)
+const stoppedWallet = ref(null)
+const resultTitle = ref(null)
+const invalidAddress = ref(false)
+const connecting = ref(false)
+const rateNote = ref('')
+const ratesLoading = ref(false)
+const rateRetryAt = ref(null)
+const rateRetryNote = computed(() => formatMarketRetry(rateRetryAt.value, language.value, 'retryRates'))
+const currencySelect = ref(null)
 const rates = ref({ usd: 1 })
 const currency = ref('usd')
+const display = computed(() => practice.value
+  ? { currency: 'usd', rates: { usd: 1 } }
+  : { currency: currency.value, rates: rates.value })
 const portion = ref(1)
 const open = ref({})
 const details = ref({})
 const showAll = ref({})
-const copied = ref(false)
-let stepTimer = null
+const tokenQuery = ref('')
+const tokenSearchInput = ref(null)
+const actionMessage = ref('')
+const recent = ref([])
+const recentMessage = ref('')
 
-const LOAD_STEPS = ['Reading the wallet on Solana…', 'Pricing every token with CoinGecko…', 'Asking the market for live sell quotes…']
-
-onMounted(async () => {
+let savedCurrency
+let ratesRequested = false
+async function loadRates(retryButton) {
+  if (ratesLoading.value || (ratesRequested && !retryButton)) return
+  ratesRequested = true
+  ratesLoading.value = true
+  rateRetryAt.value = null
   try {
-    const saved = localStorage.getItem('exitcheck:currency')
-    if (saved && CURRENCY_LABELS[saved]) currency.value = saved
+    const reply = await $fetch(retryButton ? '/api/rates?retry=1' : '/api/rates', { retry: 0 })
+    if (reply?.rates?.usd !== 1) throw new Error('Missing USD reference')
+    const available = { ...rates.value }
+    for (const code of Object.keys(currencyLabels)) {
+      const rate = reply.rates[code]
+      if (Number.isFinite(rate) && rate > 0) available[code] = rate
+    }
+    rates.value = available
+    if (savedCurrency && Object.hasOwn(available, savedCurrency)) currency.value = savedCurrency
+    if (Object.keys(available).length < Object.keys(currencyLabels).length) {
+      rateNote.value = 'ratesPartial'
+    } else {
+      rateNote.value = retryButton ? 'ratesReady' : ''
+      if (retryButton === document.activeElement) currencySelect.value?.focus()
+    }
+  } catch (error) {
+    if ((error?.response?.status ?? error?.statusCode) === 429) {
+      rateRetryAt.value = error.data?.data?.retryAt ?? error.data?.retryAt
+    }
+    rateNote.value = Object.keys(rates.value).length > 1 ? 'ratesRetryFailed' : 'ratesFailed'
+  } finally {
+    ratesLoading.value = false
+  }
+}
+
+onMounted(() => {
+  try {
+    const lang = localStorage.getItem('exitcheck:language')
+    if (Object.hasOwn(languages, lang)) language.value = lang
+    savedCurrency = localStorage.getItem('exitcheck:currency')
+    recent.value = parseRecent(localStorage.getItem(RECENT_KEY))
   } catch {}
-  $fetch('/api/rates').then((r) => { rates.value = r.rates }).catch(() => {})
-  const w = new URLSearchParams(location.search).get('w')
-  if (w) { input.value = w; check() }
+  window.addEventListener('popstate', restorePage)
+  restorePage()
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('popstate', restorePage)
+  lookup.reset()
 })
 
-watch(currency, (c) => { try { localStorage.setItem('exitcheck:currency', c) } catch {} })
-
-async function check(addr) {
-  const address = (addr || input.value || '').trim()
-  input.value = address
-  error.value = ''
-  if (!isValidSolanaAddress(address)) {
-    error.value = 'That does not look like a Solana wallet address. It should be 32 to 44 letters and numbers.'
-    return
+function restorePage(event) {
+  const page = walletPageFromSearch(location.search)
+  if (page.view === 'practice') return startPractice(page.portion)
+  if (page.view === 'wallet') {
+    loadRates()
+    lookup.reset()
+    input.value = page.address
+    return check(page.address, page.portion)
   }
-  loading.value = true
-  wallet.value = null
+  return showHome(event?.type === 'popstate')
+}
+
+watch(language, lang => { try { localStorage.setItem('exitcheck:language', lang) } catch {} })
+watch(currency, c => { try { localStorage.setItem('exitcheck:currency', c) } catch {} })
+watch([portion, currency], () => { actionMessage.value = '' })
+watch(wallet, (result, previous) => {
   open.value = {}
   showAll.value = {}
-  portion.value = 1
-  loadStep.value = 0
-  clearInterval(stepTimer)
-  stepTimer = setInterval(() => { if (loadStep.value < LOAD_STEPS.length - 1) loadStep.value++ }, 2500)
+  details.value = {}
+  if (!result || result.practice || result.address !== previous?.address) tokenQuery.value = ''
+}, { flush: 'sync' })
+
+function selectPortion(size) {
+  portion.value = size
+  updateWalletHistory(window, practice.value ? practiceSearch(size) : walletSearch(wallet.value.address, size))
+}
+
+function remember(address) {
+  recent.value = withRecent(recent.value, address)
   try {
-    wallet.value = await $fetch(`/api/wallet/${address}`)
-    history.replaceState(null, '', `?w=${address}`)
-  } catch (e) {
-    error.value = e?.data?.statusMessage || e?.statusMessage || 'Something went wrong while reading this wallet. Please try again in a moment.'
-  } finally {
-    clearInterval(stepTimer)
-    loading.value = false
+    const updated = withRecent(parseRecent(localStorage.getItem(RECENT_KEY)), address)
+    localStorage.setItem(RECENT_KEY, JSON.stringify(updated))
+    recent.value = updated
+  } catch {}
+}
+
+function clearRecent() {
+  recent.value = []
+  try {
+    localStorage.removeItem(RECENT_KEY)
+    recentMessage.value = 'cleared'
+  } catch { recentMessage.value = 'clearFailed' }
+  addressInput.value?.focus()
+}
+
+async function check(addr, linkedSize) {
+  // Only the home form takes explorer links. Saved links and wallet providers supply plain addresses.
+  const parsed = addr === undefined ? parseWalletInput(input.value) : { address: addr.trim() }
+  const address = parsed.address
+  input.value = address ?? input.value.trim()
+  connecting.value = false
+  invalidAddress.value = !isValidSolanaAddress(address)
+  if (invalidAddress.value) {
+    lookup.reset()
+    error.value = parsed.error ?? 'addressError'
+    const id = lookup.requestId
+    await nextTick()
+    if (id === lookup.requestId) addressInput.value?.focus()
+    return
   }
+  const refreshing = wallet.value?.address === address
+  const retrySize = stoppedWallet.value?.address === address ? stoppedWallet.value.portion : undefined
+  if (!refreshing) portion.value = linkedSize ?? retrySize ?? linkedSalePortion(location.search, address)
+  stoppedWallet.value = null
+  updateWalletHistory(window, walletSearch(address, portion.value))
+  const pending = lookup.check(address)
+  if (!refreshing) nextTick(() => stopButton.value?.focus())
+  actionMessage.value = ''
+  recentMessage.value = ''
+  const id = await pending
+  if (id !== lookup.requestId) return
+  if (!error.value) {
+    if (!wallet.value.tokenProgramAccount) remember(address)
+    if (refreshing) actionMessage.value = 'checkedAt'
+  }
+  if (!refreshing) {
+    await nextTick()
+    const target = wallet.value ? resultTitle.value : addressInput.value
+    if (id === lookup.requestId) target?.focus()
+  }
+}
+
+async function stopCheck() {
+  if (!loading.value) return
+  lookup.reset(wallet.value)
+  if (wallet.value) {
+    actionMessage.value = 'refreshStoppedAt'
+    return
+  }
+  stoppedWallet.value = { address: input.value, portion: portion.value }
+  // Reloading or revisiting this entry should not restart the stopped check.
+  stopWalletHistory(window)
+  await nextTick()
+  addressInput.value?.focus()
 }
 
 async function connectPhantom() {
   error.value = ''
   const provider = window?.phantom?.solana || window?.solana
   if (!provider?.isPhantom) {
-    error.value = 'Phantom wallet was not found in this browser. You can paste any wallet address instead — nothing needs to be signed.'
+    error.value = 'phantomMissing'
     return
   }
+  const id = ++lookup.requestId
+  connecting.value = true
   try {
     const res = await provider.connect()
+    if (id !== lookup.requestId) return
     check(res.publicKey.toString())
   } catch {
-    error.value = 'The wallet connection was cancelled.'
-  }
+    if (id === lookup.requestId) error.value = 'phantomError'
+  } finally { if (id === lookup.requestId) connecting.value = false }
+}
+
+async function startPractice(size = 1) {
+  stoppedWallet.value = null
+  updateWalletHistory(window, practiceSearch(size))
+  lookup.reset(makePracticeWallet(sample))
+  details.value = sample.poolDetails
+  portion.value = size
+  connecting.value = false
+  invalidAddress.value = false
+  actionMessage.value = ''
+  recentMessage.value = ''
+  await nextTick()
+  resultTitle.value?.focus()
 }
 
 function reset() {
-  wallet.value = null
-  input.value = ''
-  error.value = ''
-  history.replaceState(null, '', location.pathname)
+  updateWalletHistory(window, '')
+  return showHome(true)
 }
 
-const rate = computed(() => rates.value[currency.value] || 1)
+async function showHome(focusAddress) {
+  stoppedWallet.value = null
+  lookup.reset()
+  connecting.value = false
+  invalidAddress.value = false
+  input.value = ''
+  actionMessage.value = ''
+  recentMessage.value = ''
+  loadRates()
+  if (focusAddress) {
+    await nextTick()
+    addressInput.value?.focus()
+  }
+}
 
 function money(usd, opts = {}) {
-  const v = (usd || 0) * rate.value
-  const abs = Math.abs(v)
-  const cur = currency.value.toUpperCase()
-  const noDecimals = ['KRW', 'JPY', 'VND', 'IDR'].includes(cur)
-  const o = { style: 'currency', currency: cur }
-  if (opts.compact && abs >= 100000) { o.notation = 'compact'; o.maximumFractionDigits = 2 }
-  else if (noDecimals || abs >= 1000) o.maximumFractionDigits = 0
-  else if (abs > 0 && abs < 0.01) o.maximumSignificantDigits = 2
-  else o.maximumFractionDigits = 2
-  try { return new Intl.NumberFormat('en-US', o).format(v) } catch { return `${v.toFixed(2)} ${cur}` }
+  return formatMoney(usd, display.value.currency, display.value.rates, opts.compact, language.value)
 }
-function num(n) {
-  if (n == null) return '—'
-  const abs = Math.abs(n)
-  if (abs >= 1e9) return (n / 1e9).toFixed(2) + 'B'
-  if (abs >= 1e6) return (n / 1e6).toFixed(2) + 'M'
-  if (abs >= 1e3) return (n / 1e3).toFixed(1) + 'K'
-  if (abs >= 1) return n.toFixed(2)
-  return n.toPrecision(3)
-}
-function pct(x) {
-  const v = x * 100
-  if (v >= 99.95) return '100%'
-  if (v < 0.1) return '0%'
-  return (v < 10 ? v.toFixed(1) : v.toFixed(0)) + '%'
-}
-const short = (a) => a.slice(0, 4) + '…' + a.slice(-4)
+const num = n => formatAmount(n, language.value)
+const pct = n => formatPercent(n, language.value)
 
-const rows = computed(() => {
-  if (!wallet.value) return []
-  return wallet.value.tokens.map((t) => {
-    const e = exitForPortion(t, portion.value)
-    return { ...t, exit: e, grade: gradeOf(t, e), live: !!t.quote && portion.value === 1 && e.via === 'dex' }
+const saleSizes = computed(() => compareSaleSizes(wallet.value?.tokens || []))
+const hasWalletSaleSizes = computed(() => saleSizes.value.some(sale => sale.included || sale.summary.excludedPricedCount))
+const selectedSale = computed(() => saleSizes.value.find(sale => sale.portion === portion.value))
+const summary = computed(() => selectedSale.value.summary)
+const rows = computed(() => (wallet.value?.tokens || []).map((token, index) => {
+  const exit = summary.value.exits[index]
+  const name = token.name === messages.en.unknownToken ? t('unknownToken') : token.name
+  return { ...token, name, exit, saleAmount: formatSaleAmount(exit, token.decimals, language.value),
+    splits: splitSaleEstimates(token, portion.value), grade: gradeOf(token, exit),
+    directQuote: exit.via === 'dex' && exit.quotedUsd === exit.received }
+}))
+const methodRows = computed(() => summary.value.proceedsByMethod.map(row => ({
+  method: row.method, label: t(row.method), count: num(row.count), amount: money(row.receivedUsd),
+})))
+const coverageVaries = computed(() => saleSizes.value.some(sale => sale.included !== selectedSale.value.included))
+const searching = computed(() => !!tokenQuery.value.trim())
+const matches = computed(() => findTokens(rows.value, tokenQuery.value))
+function clearTokenSearch() {
+  tokenQuery.value = ''
+  tokenSearchInput.value?.focus()
+}
+const groups = computed(() =>
+  GRADES.map(([id, title, blurb]) => {
+    const items = matches.value.filter(r => r.grade === id)
+    const visible = searching.value || showAll.value[id] ? items : items.filter((r, i) => i < 3 || r.exit.value >= DUST)
+    return { id, title: t(title), blurb: t(blurb), items, visible, ...summary.value.byGrade[id] }
+  }).filter(g => g.items.length),
+)
+const included = computed(() => selectedSale.value.included)
+const scan = computed(() => walletCoverage(wallet.value, language.value))
+const heading = computed(() => resultHeading(wallet.value, language.value))
+const accountSolExcluded = computed(() => wallet.value?.stakeAccountLamports != null || !!wallet.value?.tokenProgramAccount)
+const nativeFeeNote = computed(() => wallet.value?.tokens.length && !accountSolExcluded.value
+  ? formatNativeFeeNote(wallet.value.nativeLamports, language.value) : '')
+const emptyReason = computed(() => {
+  if (included.value) return ''
+  if (saleSizes.value.some(sale => sale.portion > portion.value && sale.included)) return 'noneAtSize'
+  if (rows.value.length) return rows.value.every(r => r.nonTransferable) ? 'noneTransferable' : 'noData'
+  if (scan.value.hasSupplyOmissions || (accountSolExcluded.value && !wallet.value.balancesPartial)) return 'emptyAfterSupply'
+  return wallet.value?.balancesPartial ? 'emptyPartial' : 'empty'
+})
+const coverage = computed(() => t('coverage', { included: included.value, checked: rows.value.length }))
+const excludedListedNote = computed(() => summary.value.excludedPricedCount
+  ? t('excludedListed', { count: summary.value.excludedPricedCount, amount: money(summary.value.excludedListedUsd) })
+  : '')
+const includesExchange = computed(() => summary.value.byGrade.exchange.count > 0)
+const headlineFigures = computed(() => {
+  const groups = value => moneyGroups(value, display.value.currency, display.value.rates, language.value)
+  const figures = [{
+    kind: 'listed',
+    label: summary.value.rounded ? t('listedRounded')
+      : portion.value === 1 ? t('listedFull') : t('listedPart', { share: pct(portion.value) }),
+    amount: groups(summary.value.paper),
+  }]
+  if (includesExchange.value) {
+    figures.push({ kind: 'solana', label: t('solanaOnly'), amount: groups(summary.value.onchainReceived) })
+    figures.push({ kind: 'exchange', label: t('withExchanges'), amount: groups(summary.value.real) })
+  } else {
+    figures.push({ kind: 'sale', label: t('saleValue'), amount: groups(summary.value.real) })
+  }
+  return figures
+})
+const difference = computed(() => {
+  if (!(summary.value.gap > 0)) return ''
+  return t(includesExchange.value ? 'exchangeDifference' : 'difference', {
+    amount: money(summary.value.gap, { compact: true }), percent: pct(summary.value.gapPct),
   })
 })
-const summary = computed(() => summarize(wallet.value?.tokens || [], portion.value))
-const groups = computed(() =>
-  // problems first: what is not really there, then what is
-  ['paper', 'hard', 'exchange', 'haircut', 'cash', 'nomarket'].map((g) => ({ id: g, ...GRADE_COPY[g], items: rows.value.filter((r) => r.grade === g), ...summary.value.byGrade[g] })).filter((g) => g.items.length),
-)
-
-const verdict = computed(() => {
-  const s = summary.value
-  if (!wallet.value) return ''
-  if (s.paper <= 0) return 'We could not find anything in this wallet that can be sold today.'
-  if (s.gapPct < 0.01) return 'Good news: what you see is what you would get. Everything here sells close to its shown price.'
-  if (s.gapPct < 0.1) return 'Mostly real. A small part of the shown value would be lost on the way out.'
-  if (s.gapPct < 0.5) return 'A noticeable part of this wallet only exists on screen. Check the red rows before you count on that money.'
-  return 'Most of the number your wallet shows cannot be turned into cash today.'
+const exchangeNote = computed(() => includesExchange.value
+  ? t('exchangeIncluded', { amount: money(summary.value.byGrade.exchange.real, { compact: true }) }) : '')
+const localTime = stamp => new Date(stamp).toLocaleString(languages[language.value].locale, { timeZoneName: 'shortOffset' })
+const checkedTime = computed(() => wallet.value?.fetchedAt ? localTime(wallet.value.fetchedAt) : '')
+const oldestPriceNote = computed(() => {
+  let oldest = null
+  for (const row of rows.value) {
+    if (row.exit.via === 'none') continue
+    // Older responses lack the receipt time. Only label a complete set of included prices.
+    if (!row.priceReceivedAt) return ''
+    if (!oldest || row.priceReceivedAt < oldest) oldest = row.priceReceivedAt
+  }
+  return oldest ? t('oldestPriceReceived', { time: localTime(oldest) }) : ''
+})
+const source = computed(() => {
+  const name = wallet.value?.source
+  if (name === 'CoinGecko public endpoints (no key set)') return t('publicSource')
+  return name === 'CoinGecko API (Demo key)' ? 'CoinGecko API (Demo)' : name
 })
 
-function reason(r) {
-  if (!r.hasMarket) return 'No price and no trading pool were found for this token.'
-  if (r.stable) return 'A stablecoin. It sells one-to-one.'
-  const sold = r.exit.value
-  if (r.exit.via === 'exchange') {
-    return `Sold straight from your wallet on Solana it would fetch only about ${money(r.exit.onchainReceived, { compact: true })}, because its Solana pools hold just ${money(r.reserveUsd, { compact: true })}. But it trades ${money(r.globalVolume24hUsd, { compact: true })} a day across exchanges, so a sale this size is realistic there.`
-  }
-  const parts = []
-  if (r.reserveUsd <= 0) parts.push('No money is sitting in its trading pools right now.')
-  else if (sold > r.reserveUsd / 2) parts.push(`Only ${money(r.reserveUsd, { compact: true })} sits in its trading pools — your holding is ${num(sold / (r.reserveUsd / 2))}× more than buyers could pay for.`)
-  else if (r.exit.lossPct >= 0.01) parts.push(`Its trading pools hold ${money(r.reserveUsd, { compact: true })}. Your sale would use up ${pct(sold / (r.reserveUsd / 2))} of the buying power.`)
-  else parts.push(`Its trading pools hold ${money(r.reserveUsd, { compact: true })} — far more than you are selling.`)
-  const d = daysOfVolume(sold, r.volume24hUsd)
-  if (d === Infinity && r.exit.lossPct >= 0.01) parts.push('Nobody traded it in the last 24 hours.')
-  else if (d >= 1) parts.push(`That is ${d >= 100 ? 'over 100' : num(d)} days of its normal trading volume.`)
-  return parts.join(' ')
+function quoteReason(r) {
+  const amount = money(r.exit.quotedUsd)
+  const rawAmount = r.quote.outAmount
+  const quote = typeof rawAmount === 'string' && /^\d{1,20}$/.test(rawAmount)
+    ? t('quoteOutput', { usdc: formatSaleAmount({ rawAmount }, 6, language.value), amount })
+    : t('reasonQuote', { amount })
+  if (r.directQuote) return quote
+  const note = r.exit.via === 'exchange'
+    ? t('quoteExchange', { amount: money(r.exit.received) })
+    : t('quoteCap', { amount: money(r.exit.value) })
+  return quote + ' ' + note
 }
 
-async function toggle(r) {
+function reason(r) {
+  const excluded = exclusionReason(r, r.exit, portion.value, practice.value)
+  if (excluded) return t(excluded)
+  const smallerThanQuote = portion.value < 1 && marketNumber(r.quote?.receivedUsd) !== null
+  if (r.exit.quotedUsd != null) return quoteReason(r)
+  if (r.exit.via === 'exchange') return t('reasonExchange', { amount: money(r.exit.onchainReceived) })
+  if (smallerThanQuote) return t('reasonSmaller')
+  if (r.reserveUsd === 0) return t('reasonZero')
+  const days = daysOfVolume(r.exit.value, r.volume24hUsd)
+  if (days === Infinity) return t('reasonNoTrades')
+  if (days >= 1) return t('reasonLarge')
+  return t('reasonPool', { amount: money(r.reserveUsd, { compact: true }) })
+}
+
+function toggle(r) {
   const k = r.mint + (r.native ? ':native' : '')
   open.value = { ...open.value, [k]: !open.value[k] }
-  if (open.value[k] && r.hasMarket && !details.value[r.mint]) {
-    details.value = { ...details.value, [r.mint]: { loading: true } }
-    try {
-      const d = await $fetch(`/api/token/${r.mint}`)
-      details.value = { ...details.value, [r.mint]: d }
-    } catch {
-      details.value = { ...details.value, [r.mint]: { failed: true } }
-    }
-  }
+  if (open.value[k] && !practice.value) loadTokenDetails(details.value, r.mint, $fetch)
 }
-const isOpen = (r) => !!open.value[r.mint + (r.native ? ':native' : '')]
+const isOpen = r => !!open.value[r.mint + (r.native ? ':native' : '')]
+
+const retryLabels = { both: 'retryTokenDetails', pools: 'retryPools', checks: 'retryChecks' }
+const detailErrors = { both: 'detailFailed', pools: 'poolsFailed', checks: 'checksFailed' }
+function detailStatus(detail) {
+  if (detail.loading) return 'detailLoading'
+  return detailErrors[detail.retryPart] ?? (detail.recovered ? 'detailsUpdated' : null)
+}
+function retryDetails(mint, button) {
+  if (details.value[mint]?.loading) return
+  // Keep keyboard focus in the detail panel when a successful retry removes the button.
+  if (button === document.activeElement) document.getElementById('detail-status-' + mint)?.focus()
+  loadTokenDetails(details.value, mint, $fetch)
+}
+
+async function openGapToken(token) {
+  tokenQuery.value = token.mint
+  if (!isOpen(token)) toggle(token)
+  await nextTick()
+  document.getElementById('token-' + token.mint)?.focus()
+}
 
 function safetyChips(s) {
   if (!s) return []
   const chips = []
-  if (s.mintAuthority != null) chips.push(s.mintAuthority === 'no' ? { ok: true, text: 'Supply is fixed — nobody can print more' } : { ok: false, text: 'The creator can still print more tokens' })
-  if (s.freezeAuthority != null) chips.push(s.freezeAuthority === 'no' ? { ok: true, text: 'Nobody can freeze your tokens' } : { ok: false, text: 'The creator can freeze tokens in your wallet' })
-  if (s.honeypot === 'yes') chips.push({ ok: false, text: 'Flagged as a honeypot: buying works, selling may not' })
-  if (s.top10Pct != null) chips.push({ ok: s.top10Pct < 50, text: `Top 10 wallets hold ${s.top10Pct.toFixed(0)}% of the supply` })
-  if (s.holders != null) chips.push({ ok: s.holders >= 1000, text: `${num(s.holders)} holders` })
-  if (s.gtScore != null) chips.push({ ok: s.gtScore >= 50, text: `GeckoTerminal score ${s.gtScore}/100` })
+  if (s.mintAuthority === 'no' || s.mintAuthority === false) chips.push({ ok: true, text: t('noMint') })
+  if (s.mintAuthority === 'yes' || s.mintAuthority === true || isValidSolanaAddress(s.mintAuthority)) chips.push({ ok: false, text: t('canMint') })
+  if (s.freezeAuthority === 'no' || s.freezeAuthority === false) chips.push({ ok: true, text: t('noFreeze') })
+  if (s.freezeAuthority === 'yes' || s.freezeAuthority === true || isValidSolanaAddress(s.freezeAuthority)) chips.push({ ok: false, text: t('canFreeze') })
+  if (s.honeypot === 'yes' || s.honeypot === true) chips.push({ ok: false, text: t('flagged') })
+  if (s.top10Pct != null && s.top10Pct <= 100) chips.push({ text: t('topHolders', { share: pct(s.top10Pct / 100) }) })
+  if (s.holders != null) chips.push({ text: t('holders', { count: num(s.holders) }) })
+  if (s.gtScore != null && s.gtScore <= 100) chips.push({ text: t('score', { score: num(s.gtScore) }) })
   return chips
 }
 
 async function copyLink() {
+  const id = lookup.requestId
+  const size = portion.value
   try {
     await navigator.clipboard.writeText(location.href)
-    copied.value = true
-    setTimeout(() => (copied.value = false), 1600)
-  } catch {}
+    if (id === lookup.requestId && size === portion.value) actionMessage.value = 'copied'
+  } catch { if (id === lookup.requestId && size === portion.value) actionMessage.value = 'copyFailed' }
 }
-const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
-const DUST = 1
+
+function saveCsv() {
+  try {
+    downloadWalletCsv(wallet.value, selectedSale.value)
+    actionMessage.value = 'csvReady'
+  } catch { actionMessage.value = 'csvFailed' }
+}
+
+function saveCard() {
+  try {
+    const { limited, notes } = walletCoverage(wallet.value, language.value, { forCard: true })
+    saveResultCard({
+      practice: practice.value, tokenProgramAccount: !!wallet.value.tokenProgramAccount, address: wallet.value.address,
+      language: language.value, currency: display.value.currency,
+      share: pct(portion.value), rounded: summary.value.rounded, listed: money(summary.value.paper), estimated: money(summary.value.real),
+      onchain: includesExchange.value ? money(summary.value.onchainReceived) : null,
+      methodRows: methodRows.value,
+      empty: emptyReason.value && t(emptyReason.value === 'noData' ? 'cardNoData' : emptyReason.value),
+      limited, coverage: coverage.value, coverageNotes: notes,
+      excludedListedNote: excludedListedNote.value, nativeFeeNote: nativeFeeNote.value,
+      refreshFailed: !!error.value,
+      difference: difference.value, exchange: exchangeNote.value, time: checkedTime.value, oldestPriceNote: oldestPriceNote.value,
+    })
+    actionMessage.value = 'cardReady'
+  } catch { actionMessage.value = 'cardFailed' }
+}
 </script>
 
 <template>
   <div class="page">
     <header class="top">
-      <a class="brand" href="/" @click.prevent="reset"><span class="logo">EX</span> ExitCheck</a>
-      <label class="cur">
-        <span class="sr">Currency</span>
-        <select v-model="currency">
-          <option v-for="(label, code) in CURRENCY_LABELS" :key="code" :value="code" :disabled="!rates[code]">{{ label }}</option>
-        </select>
-      </label>
+      <a class="brand" href="/" @click.prevent="reset"><span class="logo" aria-hidden="true">EX</span> ExitCheck</a>
+      <div class="settings">
+        <label class="cur">{{ t('language') }}
+          <select v-model="language">
+            <option v-for="(item, code) in languages" :key="code" :value="code" :lang="item.locale">{{ item.name }}</option>
+          </select>
+        </label>
+        <label v-if="!practice" class="cur">{{ t('currency') }}
+          <select ref="currencySelect" v-model="currency" @change="savedCurrency = null">
+            <option v-for="(label, code) in currencyLabels" :key="code" :value="code" :disabled="!rates[code]">{{ label }}</option>
+          </select>
+        </label>
+      </div>
     </header>
-
+    <p v-if="rateNote && !practice" class="hint rate-notice">
+      <span id="currency-rate-status" role="status">{{ t(ratesLoading ? 'ratesLoading' : rateNote) }}<template v-if="rateRetryNote"> {{ rateRetryNote }}</template></span>
+      <button v-if="rateNote !== 'ratesReady'" type="button" class="link" aria-describedby="currency-rate-status"
+        :aria-disabled="ratesLoading" @click="loadRates($event.currentTarget)">{{ t('retryRates') }}</button>
+    </p>
     <main>
       <section v-if="!wallet && !loading" class="hero">
-        <h1>Your wallet shows a number.<br /><em>Could you actually cash it out?</em></h1>
-        <p class="lede">
-          Wallet apps multiply your tokens by the last price. But a price is only real if someone is there to buy.
-          ExitCheck looks at how much money is actually waiting in each token's market and tells you, in plain words, what you would get if you sold today.
-        </p>
-        <form class="ask" @submit.prevent="check()">
-          <input v-model="input" type="text" inputmode="text" autocomplete="off" spellcheck="false" placeholder="Paste a Solana wallet address" aria-label="Solana wallet address" />
-          <button type="submit" class="primary">Check it</button>
+        <h1>{{ t('hero') }}</h1>
+        <p class="lede">{{ t('intro') }}</p>
+        <form @submit.prevent="check()">
+          <label for="wallet-address">{{ t('addressLabel') }}</label>
+          <div class="ask">
+            <input id="wallet-address" ref="addressInput" v-model="input" autocomplete="off" autocapitalize="none" spellcheck="false"
+              :placeholder="t('placeholder')" :aria-invalid="invalidAddress" :aria-describedby="invalidAddress ? 'check-error' : stoppedWallet && !error ? 'check-stopped' : undefined"
+              @input="invalidAddress = false; error = ''; stoppedWallet = null" />
+            <button type="submit" class="primary">{{ t('check') }}</button>
+          </div>
         </form>
+        <p v-if="error" id="check-error" class="err" role="alert">{{ t(error) }}</p>
+        <p v-else-if="stoppedWallet" id="check-stopped" class="hint" role="status">{{ t('checkStopped') }}</p>
         <div class="or">
-          <button type="button" class="ghost" @click="connectPhantom">Connect Phantom instead</button>
-          <span class="hint">Read-only. Nothing is signed and nothing can be moved.</span>
+          <button type="button" class="ghost" :disabled="connecting" @click="connectPhantom">{{ t(connecting ? 'connecting' : 'phantom') }}</button>
+          <span class="hint">{{ t('readOnly') }}</span>
         </div>
-        <p v-if="error" class="err" role="alert">{{ error }}</p>
+        <div class="or">
+          <button type="button" class="ghost" aria-describedby="practice-data" @click="startPractice()">{{ t('openPractice') }}</button>
+          <span id="practice-data" class="hint">{{ t('practiceData') }}</span>
+        </div>
         <div class="samples">
-          <span>No wallet handy? Try a real one:</span>
-          <button v-for="s in SAMPLES" :key="s.address" type="button" @click="check(s.address)">{{ s.label }} <code>{{ short(s.address) }}</code></button>
+          <span>{{ t('samples') }}</span>
+          <button v-for="s in SAMPLES" :key="s.address" type="button" @click="check(s.address)">{{ t('sample', { letter: s.letter }) }} <code>{{ shortAddress(s.address) }}</code></button>
         </div>
+        <div v-if="recent.length" class="samples recent">
+          <span>{{ t('recent') }}</span>
+          <button v-for="address in recent" :key="address" type="button" :title="address" @click="check(address)">{{ shortAddress(address) }}</button>
+          <button type="button" class="link clear-history" @click="clearRecent">{{ t('clearRecent') }}</button>
+        </div>
+        <p v-if="recentMessage" class="hint" role="status">{{ t(recentMessage) }}</p>
+        <SaleHelp :language="language" />
         <ol class="how">
-          <li><b>1. We read the wallet on Solana.</b> Every token it holds, straight from the chain.</li>
-          <li><b>2. CoinGecko data prices each one</b> and shows how much money sits in its trading pools.</li>
-          <li><b>3. You get one honest number</b> — plus which tokens are real money and which are only on paper.</li>
+          <li><b>{{ t('stepBalances') }}</b>{{ t('stepBalancesBody') }}</li>
+          <li><b>{{ t('stepPrices') }}</b>{{ t('stepPricesBody') }}</li>
+          <li><b>{{ t('stepSale') }}</b>{{ t('stepSaleBody') }}</li>
         </ol>
       </section>
-
-      <section v-if="loading" class="loading" aria-live="polite">
-        <div class="spinner" aria-hidden="true"></div>
-        <p>{{ LOAD_STEPS[loadStep] }}</p>
-        <small>Big wallets can take up to 20 seconds.</small>
+      <section v-if="loading && !wallet" class="loading">
+        <div id="lookup-progress" role="status">
+          <div class="spinner" aria-hidden="true"></div>
+          <p>{{ t('loading') }}</p>
+          <small>{{ t('loadingHint') }}</small>
+        </div>
+        <button ref="stopButton" type="button" class="ghost" aria-describedby="lookup-progress" @click="stopCheck">{{ t('stopCheck') }}</button>
       </section>
-
-      <section v-if="wallet && !loading" class="result">
+      <section v-if="wallet" class="result">
+        <h1 ref="resultTitle" tabindex="-1">{{ heading.title }}</h1>
         <div class="who">
-          <span>Wallet <code>{{ short(wallet.address) }}</code> · {{ wallet.holdingsCount }} tokens</span>
+          <span>{{ heading.label }} · {{ t('holdings', { count: wallet.holdingsCount }) }}</span>
           <span class="actions">
-            <button type="button" class="link" @click="copyLink">{{ copied ? 'Link copied' : 'Copy link' }}</button>
-            <button type="button" class="link" @click="reset">Check another wallet</button>
+            <button type="button" class="ghost" @click="saveCard">{{ t('saveCard') }}</button>
+            <button v-if="wallet.tokens.length" type="button" class="ghost" @click="saveCsv">{{ t('saveCsv') }}</button>
+            <button v-if="!practice" type="button" class="link" @click="copyLink">{{ t('copy') }}</button>
+            <button v-if="!practice" type="button" class="link" @click="loading ? stopCheck() : check(wallet.address)">{{ t(loading ? 'stopCheck' : 'refresh') }}</button>
+            <button type="button" class="link" @click="reset">{{ t('another') }}</button>
           </span>
         </div>
-
-        <div class="headline">
-          <div class="fig">
-            <span class="k">Your wallet app shows</span>
-            <span class="v paper">{{ money(summary.paper, { compact: true }) }}</span>
+        <div role="status" aria-atomic="true">
+          <p v-if="loading || error" :class="error ? 'coverage' : 'hint'">
+            <template v-if="error === 'busyError'">{{ t('busyError') }} </template>
+            {{ t(loading ? 'refreshingAt' : 'refreshFailedAt', { time: checkedTime }) }}
+          </p>
+          <p v-if="actionMessage">{{ t(actionMessage, { share: pct(portion), time: checkedTime }) }}</p>
+        </div>
+        <div v-if="scan.notes.length" :class="scan.limited ? 'coverage' : 'hint'">
+          <strong v-if="scan.limited">{{ t('limited') }}</strong>
+          <p v-for="note in scan.notes" :key="note">{{ note }}</p>
+          <button v-if="wallet.tokenProgramAccount?.ownerAddress" type="button" class="ghost owner-check"
+            :disabled="loading" @click="check(wallet.tokenProgramAccount.ownerAddress, portion)">
+            {{ t('checkTokenOwner') }} <code>{{ wallet.tokenProgramAccount.ownerAddress }}</code>
+          </button>
+        </div>
+        <fieldset v-if="hasWalletSaleSizes" class="sale-sizes">
+          <legend>{{ t('portion') }}</legend>
+          <p id="size-help">{{ t('sizeHelp') }} <span v-if="saleSizes.some(s => s.summary.rounded)">{{ t('sizeUnits') }}</span></p>
+          <p v-if="coverageVaries">{{ t('sizeCoverage') }}</p>
+          <p v-else-if="included < rows.length">{{ coverage }}</p>
+          <table aria-describedby="size-help">
+            <caption class="sr">{{ t('portion') }}</caption>
+            <thead><tr>
+              <th scope="col">{{ t('saleSize') }}</th>
+              <th scope="col">{{ t('saleValue') }}</th>
+              <th scope="col">{{ t('shareOfListed') }}</th>
+            </tr></thead>
+            <tbody>
+              <tr v-for="sale in saleSizes" :key="sale.portion" :class="{ selected: portion === sale.portion }">
+                <th scope="row">
+                  <label>
+                    <input type="radio" name="sale-size" :value="sale.portion" :checked="portion === sale.portion" @change="selectPortion(sale.portion)"
+                      :aria-describedby="'size-estimate-' + sale.portion + (sale.included ? ' size-share-' + sale.portion : '')" />
+                    {{ pct(sale.portion) }}
+                  </label>
+                </th>
+                <td :id="'size-estimate-' + sale.portion" :colspan="sale.included ? 1 : 2">
+                  {{ sale.included ? money(sale.summary.real, { compact: true }) : t('noEstimate') }}
+                  <small v-if="sale.summary.byGrade.exchange.count">{{ t('withExchanges') }}</small>
+                  <small v-if="coverageVaries">{{ t('coverage', { included: sale.included, checked: rows.length }) }}</small>
+                </td>
+                <td v-if="sale.included" :id="'size-share-' + sale.portion">
+                  {{ pct(sale.shareOfListed) }}<span class="sr"> {{ t('shareOfListed') }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </fieldset>
+        <p v-if="emptyReason" class="empty">{{ t(emptyReason) }}</p>
+        <template v-if="included">
+          <WalletTotals :figures="headlineFigures" />
+          <div v-if="summary.paper > 0 && summary.gapPct !== null" class="bar" aria-hidden="true">
+            <i class="ok" :style="{ width: (1 - summary.gapPct) * 100 + '%' }"></i>
           </div>
-          <div class="arrow" aria-hidden="true">→</div>
-          <div class="fig">
-            <span class="k">If you sold {{ portion === 1 ? 'everything' : pct(portion) + ' of each token' }} today</span>
-            <span class="v real">{{ money(summary.real, { compact: true }) }}</span>
+          <div class="gap">
+            <b v-if="difference">{{ difference }}</b>
+            {{ coverage }}
+            <span v-if="exchangeNote" class="viaex">{{ exchangeNote }}</span>
+            <details class="estimate-methods">
+              <summary>{{ t('methodsTitle') }}</summary>
+              <table class="pools">
+                <caption>{{ t(includesExchange ? 'withExchanges' : 'saleValue') }} · {{ money(summary.real) }}</caption>
+                <thead><tr>
+                  <th scope="col">{{ t('method') }}</th>
+                  <th scope="col">{{ t('methodTokens') }}</th>
+                  <th scope="col">{{ t('methodAmount') }}</th>
+                </tr></thead>
+                <tbody>
+                  <tr v-for="row in methodRows" :key="row.method">
+                    <th scope="row">{{ row.label }}</th>
+                    <td>{{ row.count }}</td>
+                    <td>{{ row.amount }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </details>
+            <details v-if="summary.gapBreakdown" class="gap-breakdown">
+              <summary>{{ t('gapTitle') }}</summary>
+              <table class="pools">
+                <caption>{{ t('gapBasis') }}</caption>
+                <thead><tr>
+                  <th scope="col">{{ t('gapToken') }}</th>
+                  <th scope="col">{{ t('gapAmount') }}</th>
+                  <th scope="col">{{ t('gapShare') }}</th>
+                </tr></thead>
+                <tbody>
+                  <tr v-for="item in summary.gapBreakdown.largest" :key="item.token.mint">
+                    <th scope="row">
+                      <button class="link" type="button" @click="openGapToken(item.token)"
+                        :aria-label="t('openGapToken', { symbol: item.token.symbol, mint: item.token.mint })">{{ item.token.symbol }}</button>
+                      <code v-if="rows.some(r => r.mint !== item.token.mint && r.symbol === item.token.symbol)">{{ item.token.mint }}</code>
+                    </th>
+                    <td>{{ money(item.gapUsd) }}</td>
+                    <td>{{ pct(item.gapUsd / summary.gap) }}</td>
+                  </tr>
+                  <tr v-if="summary.gapBreakdown.otherCount">
+                    <th scope="row">{{ t('gapOthers', { count: summary.gapBreakdown.otherCount }) }}</th>
+                    <td>{{ money(summary.gapBreakdown.otherUsd) }}</td>
+                    <td>{{ pct(summary.gapBreakdown.otherUsd / summary.gap) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </details>
+          </div>
+        </template>
+        <p v-if="excludedListedNote" class="coverage" aria-live="polite">{{ excludedListedNote }}</p>
+        <p v-if="nativeFeeNote" class="hint native-fee-note">{{ nativeFeeNote }}</p>
+        <WalletCheckComparison v-if="lookup.previousWallet" :previous="lookup.previousWallet" :latest="wallet"
+          :portion="portion" :display="display" :language="language" />
+        <SaleHelp :language="language" />
+        <div v-if="rows.length" class="token-search" role="search" :aria-label="t('findToken')">
+          <label for="token-search">{{ t('findToken') }}</label>
+          <p id="token-search-help" class="hint">{{ t('tokenSearchHelp') }}</p>
+          <div class="ask">
+            <input id="token-search" ref="tokenSearchInput" v-model="tokenQuery" type="search"
+              aria-describedby="token-search-help" autocomplete="off" autocapitalize="none" spellcheck="false" />
+            <button v-if="tokenQuery" type="button" class="ghost" @click="clearTokenSearch">{{ t('clearTokenSearch') }}</button>
+          </div>
+          <div role="status">
+            <p v-if="searching">{{ t(matches.length ? 'tokenMatches' : 'noTokenMatches', { count: matches.length, total: rows.length }) }}</p>
           </div>
         </div>
-        <div class="bar" role="img" :aria-label="`${pct(1 - summary.gapPct)} of the shown value can be cashed out`">
-          <i class="ok" :style="{ width: (1 - summary.gapPct) * 100 + '%' }"></i>
-        </div>
-        <p class="gap">
-          <b v-if="summary.gap > 0.005">{{ money(summary.gap, { compact: true }) }} ({{ pct(summary.gapPct) }}) of that number is not really there.</b>
-          {{ verdict }}
-          <span v-if="summary.byGrade.exchange.real > 0" class="viaex">Includes {{ money(summary.byGrade.exchange.real, { compact: true }) }} that you could only get by selling on an exchange, not from the wallet.</span>
-        </p>
-
-        <div class="slider">
-          <span>How much would you sell?</span>
-          <div class="seg" role="group" aria-label="Share of each token to sell">
-            <button v-for="p in [0.25, 0.5, 0.75, 1]" :key="p" type="button" :class="{ on: portion === p }" @click="portion = p">{{ p === 1 ? 'All of it' : p * 100 + '%' }}</button>
-          </div>
-          <small>Selling less moves the price less, so you keep more of each dollar.</small>
-        </div>
-
         <div v-for="g in groups" :key="g.id" class="group" :class="g.id">
           <div class="ghead">
-            <h2><span class="dot"></span>{{ g.title }} <span class="count">{{ g.items.length }}</span></h2>
-            <div v-if="g.id !== 'nomarket'" class="gsum">
-              <span>shows {{ money(g.paper, { compact: true }) }}</span>
-              <b>you'd get {{ money(g.real, { compact: true }) }}</b>
+            <h2><span class="dot" aria-hidden="true"></span>{{ g.title }} <span class="count">{{ g.items.length }}</span></h2>
+            <div v-if="!searching && g.id !== 'nomarket'" class="gsum">
+              <span>{{ t('listed') }} · {{ money(g.paper, { compact: true }) }}</span>
+              <b>{{ t('estimated') }} · {{ money(g.real, { compact: true }) }}</b>
             </div>
-            <div v-else class="gsum"><b>counted as {{ money(0) }}</b></div>
           </div>
           <p class="gblurb">{{ g.blurb }}</p>
-
           <ul class="rows">
-            <li v-for="r in g.items.filter((x, i) => showAll[g.id] || (g.id === 'nomarket' ? i < 3 : x.paperUsd * portion >= DUST || i < 3))" :key="r.mint + r.native" :class="{ open: isOpen(r) }">
-              <button type="button" class="row" :aria-expanded="isOpen(r)" @click="toggle(r)">
+            <li v-for="r in g.visible" :key="r.mint" :class="{ open: isOpen(r) }">
+              <button type="button" class="row" :id="'token-' + r.mint" :aria-expanded="isOpen(r)" :aria-controls="isOpen(r) ? 'detail-' + r.mint : undefined" @click="toggle(r)">
                 <span class="tok">
                   <img v-if="r.image" :src="r.image" alt="" loading="lazy" width="32" height="32" @error="(e) => (e.target.style.visibility = 'hidden')" />
                   <span v-else class="ph" aria-hidden="true">{{ r.symbol.slice(0, 1) }}</span>
-                  <span class="nm"><b>{{ r.symbol }}</b><small>{{ num(r.amount * portion) }} · {{ r.name }}</small></span>
+                  <span class="nm">
+                    <b>{{ r.symbol }}</b><small>{{ r.saleAmount }} · {{ r.name }}</small>
+                    <code v-if="searching">{{ r.mint }}</code>
+                  </span>
                 </span>
-                <span v-if="r.hasMarket" class="nums">
-                  <span class="shown">{{ money(r.exit.value, { compact: true }) }}</span>
-                  <span class="get">{{ money(r.exit.received, { compact: true }) }}</span>
-                  <span class="loss" :class="{ zero: r.exit.lossPct < 0.01 }">{{ r.exit.lossPct < 0.001 ? 'no loss' : '−' + pct(r.exit.lossPct) }}</span>
+                <span v-if="r.exit.via !== 'none'" class="nums">
+                  <span class="shown">{{ t('listed') }} · {{ money(r.exit.value, { compact: true }) }}</span>
+                  <span class="get">{{ t('estimated') }} · {{ money(r.exit.received, { compact: true }) }}</span>
                 </span>
-                <span v-else class="nums"><span class="loss">no price</span></span>
+                <span v-else class="nums">
+                  <span v-if="r.exit.excludedListedUsd != null" class="shown">{{ t('listed') }} · {{ money(r.exit.excludedListedUsd, { compact: true }) }}</span>
+                  <span>{{ t(r.nonTransferable ? 'nonTransferable' : 'noEstimate') }}</span>
+                </span>
                 <span class="chev" aria-hidden="true">›</span>
               </button>
-
-              <div v-if="isOpen(r)" class="detail">
-                <p class="why">
-                  <template v-if="r.hasMarket && !r.stable">Your {{ r.symbol }} shows as <b>{{ money(r.exit.value) }}</b>. Selling it today would get you about <b>{{ money(r.exit.received) }}</b>. </template>
-                  {{ reason(r) }}
+              <div v-if="isOpen(r)" :id="'detail-' + r.mint" class="detail">
+                <p class="why">{{ reason(r) }}</p>
+                <p v-if="r.exit.sharedExchangeCount">{{ t('sharedExchangeVolume', { count: r.exit.sharedExchangeCount }) }}</p>
+                <p v-if="r.mintSupply">{{ t('mintSupply', { supply: formatSaleAmount({ rawAmount: r.mintSupply }, 0, language) }) }}</p>
+                <p v-if="r.exit.via !== 'none'" class="basis">
+                  <span class="tag" :class="{ live: r.directQuote }">{{ t(r.directQuote ? 'quote' : 'estimated') }}</span>
+                  {{ t('basis', { money: money(r.exit.received), amount: r.saleAmount, symbol: r.symbol }) }}
                 </p>
-                <p v-if="r.hasMarket" class="basis">
-                  <span v-if="r.live" class="tag live">Live quote</span><span v-else class="tag">Estimate</span>
-                  {{ r.live ? 'Checked just now against a real sell route on Jupiter, the main Solana swap aggregator.' : r.stable ? 'Stablecoins are counted at face value.' : r.exit.via === 'exchange' ? 'Estimated from the 24h trading volume across all exchanges reported by CoinGecko. Exchange fees and withdrawal steps are not included.' : 'Estimated from the pool liquidity reported by CoinGecko.' }}
-                </p>
-
-                <template v-if="r.hasMarket">
-                  <div v-if="details[r.mint]?.loading" class="dl">Loading safety checks and pools…</div>
-                  <template v-else-if="details[r.mint] && !details[r.mint].failed">
-                    <ul v-if="safetyChips(details[r.mint].safety).length" class="chips">
-                      <li v-for="c in safetyChips(details[r.mint].safety)" :key="c.text" :class="c.ok ? 'good' : 'bad'">{{ c.ok ? '✓' : '!' }} {{ c.text }}</li>
-                    </ul>
-                    <table v-if="details[r.mint].pools.length" class="pools">
-                      <caption>Where it can be sold (largest pools)</caption>
-                      <thead><tr><th>Pool</th><th>Money in pool</th><th>Traded in 24h</th></tr></thead>
+                <TokenSaleAmount :token="r" :display="display" :language="language" :live="!practice" />
+                <section v-if="!r.nonTransferable" class="pool-sale-limit">
+                  <h3>{{ t('poolLimitTitle', { target: pct(POOL_RETURN_TARGET) }) }}</h3>
+                  <p><strong>{{ formatPoolSaleLimit(r, language) }}</strong></p>
+                  <p class="hint">{{ t('poolLimitBasis', { fee: pct(SWAP_FEE) }) }}</p>
+                </section>
+                <TradingVolume v-if="!r.nonTransferable" :token="r" :sale="r.exit" :display="display" :language="language" />
+                <section v-if="!r.nonTransferable && !r.exit.belowUnit" class="split-sales">
+                  <h3>{{ t('splitTitle') }}</h3>
+                  <template v-if="r.splits">
+                    <table class="pools">
+                      <caption>{{ t('splitTotal', { amount: r.saleAmount, symbol: r.symbol }) }}</caption>
+                      <thead><tr>
+                        <th scope="col">{{ t('splitCount') }}</th>
+                        <th scope="col">{{ t('splitNoRecovery') }}</th>
+                        <th scope="col">{{ t('splitFullRecovery') }}</th>
+                      </tr></thead>
                       <tbody>
-                        <tr v-for="p in details[r.mint].pools" :key="p.address">
-                          <td>{{ p.name }} <small>{{ p.dex }}</small></td>
-                          <td>{{ money(p.reserveUsd, { compact: true }) }}</td>
-                          <td>{{ money(p.volume24hUsd, { compact: true }) }}</td>
+                        <tr v-for="sale in r.splits" :key="sale.count">
+                          <th scope="row">{{ sale.count === 1 ? t('once') : t('parts', { count: sale.count }) }}</th>
+                          <td v-if="sale.tooFewUnits" colspan="2">{{ t('splitTooSmall') }}</td>
+                          <template v-else>
+                            <td>{{ money(sale.withoutRecovery) }}</td>
+                            <td>{{ money(sale.received) }}</td>
+                          </template>
                         </tr>
                       </tbody>
                     </table>
+                    <p v-if="r.splits.some(sale => sale.uneven)" class="hint">{{ t('splitUnits') }}</p>
+                    <p class="hint">{{ t('splitLimit') }} {{ t('splitModel') }}</p>
                   </template>
-                  <div class="facts">
-                    <span>Price {{ money(r.priceUsd) }}</span>
-                    <span>Total in pools {{ money(r.reserveUsd, { compact: true }) }}</span>
-                    <span>24h volume {{ money(r.volume24hUsd, { compact: true }) }}</span>
+                  <p v-else>{{ t('splitMissing') }}</p>
+                </section>
+                <template v-if="details[r.mint]">
+                  <ul v-if="safetyChips(details[r.mint].safety).length" class="chips" :aria-label="t('tokenChecks')">
+                    <li v-for="c in safetyChips(details[r.mint].safety)" :key="c.text" :class="{ good: c.ok === true, bad: c.ok === false }">{{ c.text }}</li>
+                  </ul>
+                  <p v-else-if="!practice && details[r.mint].safety" class="dl">{{ t('noChecks') }}</p>
+                  <PoolComparison v-if="details[r.mint].pools?.length" :pools="details[r.mint].pools" :token="r"
+                    :sale="r.exit" :display="display" :language="language" :portion="portion"
+                    :show-size-control="!hasWalletSaleSizes" @select-portion="selectPortion" />
+                  <p v-else-if="details[r.mint].pools" class="dl">{{ t('noPools') }}</p>
+                  <div v-if="!practice && detailStatus(details[r.mint])" class="dl detail-retry">
+                    <span :id="'detail-status-' + r.mint" role="status" tabindex="-1">{{ t(detailStatus(details[r.mint])) }}</span>
+                    <button v-if="details[r.mint].retryPart" type="button" class="link"
+                      :aria-disabled="!!details[r.mint].loading" @click="retryDetails(r.mint, $event.currentTarget)">
+                      {{ t(retryLabels[details[r.mint].retryPart]) }}
+                    </button>
                   </div>
                 </template>
-                <div class="links">
-                  <a :href="`https://www.geckoterminal.com/solana/tokens/${r.mint}`" target="_blank" rel="noopener">See it on GeckoTerminal ↗</a>
-                  <a v-if="r.hasMarket && !r.stable" :href="`https://jup.ag/swap?sell=${r.mint}&buy=${USDC}`" target="_blank" rel="noopener">Get a sell quote on Jupiter ↗</a>
-                  <code>{{ short(r.mint) }}</code>
+                <div class="facts">
+                  <span>{{ t('price') }} · {{ money(r.priceUsd) }}
+                    <time v-if="!practice && r.priceReceivedAt" :datetime="r.priceReceivedAt">{{ t('priceReceived', { time: localTime(r.priceReceivedAt) }) }}</time>
+                  </span>
+                  <span>{{ t('allPools') }} · {{ money(r.reserveUsd, { compact: true }) }}</span>
+                </div>
+                <div v-if="!practice" class="links">
+                  <a :href="`https://www.geckoterminal.com/solana/tokens/${r.mint}`" target="_blank" rel="noopener">{{ t('marketLink') }}</a>
+                  <a v-if="r.hasMarket && !r.nonTransferable && r.mint !== USDC_MINT" :href="`https://jup.ag/swap?sell=${r.mint}&buy=${USDC_MINT}`" target="_blank" rel="noopener">{{ t('quoteLink') }}</a>
+                  <code>{{ r.mint }}</code>
                 </div>
               </div>
             </li>
           </ul>
-          <button v-if="!showAll[g.id] && g.items.length > g.items.filter((x, i) => (g.id === 'nomarket' ? i < 3 : x.paperUsd * portion >= DUST || i < 3)).length" type="button" class="more" @click="showAll = { ...showAll, [g.id]: true }">
-            Show all {{ g.items.length }}
-          </button>
+          <button v-if="g.items.length > g.visible.length" type="button" class="more" @click="showAll = { ...showAll, [g.id]: true }">{{ t('showAll', { count: g.items.length }) }}</button>
         </div>
-
-        <p v-if="wallet.partial" class="note warn">Some tokens could not be priced right now because the data source was busy. Totals may be a little low — try again in a minute.</p>
-        <p v-if="wallet.truncated" class="note">This wallet holds more than 600 tokens. Only the first 600 were checked.</p>
-        <p class="note">
-          Numbers are estimates, not offers. Real results depend on the moment you sell and how you split the sale. Tokens held on exchanges, staked, or lent out are not included. This is not financial advice.
-        </p>
+        <p v-if="!practice" class="note">{{ t('limits') }}</p>
       </section>
     </main>
-
-    <footer>
-      <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">Price, liquidity and token safety data provided by <b>CoinGecko</b></a>
-      <span>Wallet contents read from Solana · live sell quotes from Jupiter</span>
-      <span v-if="wallet" class="src">Source: {{ wallet.source }} · {{ new Date(wallet.fetchedAt).toLocaleTimeString() }}</span>
+    <footer v-if="!practice">
+      <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">{{ t('credit') }}</a>
+      <span v-if="wallet">{{ t('checkedAt', { time: checkedTime }) }} · {{ source }}</span>
+      <span v-if="oldestPriceNote">{{ oldestPriceNote }}</span>
     </footer>
   </div>
 </template>

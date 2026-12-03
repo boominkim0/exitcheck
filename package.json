@@ -5,6 +5,7 @@
   "version": "0.1.0",
   "description": "ExitCheck — what your Solana wallet is really worth if you sold today. Built for the Long Tail hackathon (CoinGecko API x Superteam).",
   "scripts": {
+    "demo": "node demo/run.js",
     "dev": "nuxt dev",
     "build": "nuxt build",
     "preview": "nuxt preview",

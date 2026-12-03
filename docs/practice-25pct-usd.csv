@@ -1,0 +1,3 @@
+﻿Symbol,Token address,Selected quantity,Method,Listed in total (USD),Solana estimate (USD),Sale estimate (USD),Listed outside total (USD),Reason excluded,Sale size (%),Wallet,Last successful check (UTC),Scan notes
+SAMPLE,11111111111111111111111111111112,25,Solana pool model,25,19.94,19.94,,,25,Practice wallet,,
+UNPRICED,11111111111111111111111111111113,2,,,,,,"This example has no price for this token, so it stays outside both totals.",25,Practice wallet,,

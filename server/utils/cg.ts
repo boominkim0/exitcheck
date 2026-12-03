@@ -1,82 +1,129 @@
-// Thin CoinGecko API client with a small in-memory cache.
-// With a key it talks to the CoinGecko API (pro or demo host).
-// Without a key it falls back to CoinGecko's keyless public endpoints
-// (GeckoTerminal public API for onchain data) so the app can still be tried
-// locally. The response schema is the same.
+import { createMarketClient } from '../lib/market-client.js'
 
-type CacheEntry = { at: number; data: any }
-const cache = new Map<string, CacheEntry>()
-const inflight = new Map<string, Promise<any>>()
-
-function hosts() {
+function hosts(): { core: string; onchain: string; headers: Record<string, string>; source: string } {
   const cfg = useRuntimeConfig()
-  const key = cfg.coingeckoApiKey
-  if (key && cfg.coingeckoApiPlan === 'demo') {
-    return { core: 'https://api.coingecko.com/api/v3', onchain: 'https://api.coingecko.com/api/v3/onchain', headers: { 'x-cg-demo-api-key': key }, source: 'CoinGecko API (Demo key)' }
+  const key = cfg.coingeckoApiKey || process.env.COINGECKO_API_KEY
+  const plan = cfg.coingeckoApiPlan || process.env.COINGECKO_API_PLAN || 'pro'
+  const headers: Record<string, string> = {}
+  if (key && plan === 'demo') {
+    return { core: 'https://api.coingecko.com/api/v3', onchain: 'https://api.coingecko.com/api/v3/onchain', headers: { ...headers, 'x-cg-demo-api-key': key }, source: 'CoinGecko API (Demo key)' }
   }
   if (key) {
-    return { core: 'https://pro-api.coingecko.com/api/v3', onchain: 'https://pro-api.coingecko.com/api/v3/onchain', headers: { 'x-cg-pro-api-key': key }, source: 'CoinGecko API' }
+    return { core: 'https://pro-api.coingecko.com/api/v3', onchain: 'https://pro-api.coingecko.com/api/v3/onchain', headers: { ...headers, 'x-cg-pro-api-key': key }, source: 'CoinGecko API' }
   }
-  return { core: 'https://api.coingecko.com/api/v3', onchain: 'https://api.geckoterminal.com/api/v2', headers: {}, source: 'CoinGecko public endpoints (no key set)' }
+  return { core: 'https://api.coingecko.com/api/v3', onchain: 'https://api.geckoterminal.com/api/v2', headers, source: 'CoinGecko public endpoints (no key set)' }
 }
 
 export const cgSource = () => hosts().source
 
-async function get(url: string, headers: Record<string, string>, ttlMs: number) {
-  const hit = cache.get(url)
-  if (hit && Date.now() - hit.at < ttlMs) return hit.data
-  const running = inflight.get(url)
-  if (running) return running
-  const p = (async () => {
-    let lastErr: any
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const data = await $fetch(url, { headers: { accept: 'application/json', ...headers }, timeout: 15000 })
-        cache.set(url, { at: Date.now(), data })
-        if (cache.size > 2000) cache.delete(cache.keys().next().value as string)
-        return data
-      } catch (e: any) {
-        lastErr = e
-        const status = e?.response?.status
-        if (status === 404) return null
-        if (status === 429 || status >= 500 || !status) {
-          await new Promise((r) => setTimeout(r, 800 * (attempt + 1)))
-          continue
-        }
-        break
+let client: ReturnType<typeof createMarketClient> | undefined
+type ResponseCheck = (data: any) => boolean
+async function readMarket(url: string, headers: HeadersInit, ttlMs: number, accept?: ResponseCheck, reuseCached?: ResponseCheck) {
+  client ??= createMarketClient({
+    includeReceivedAt: true,
+    perMinute: useRuntimeConfig().coingeckoRequestsPerMinute || process.env.COINGECKO_REQUESTS_PER_MINUTE,
+    fetchJson: (path: string, auth: HeadersInit) => $fetch(path, {
+      headers: auth, timeout: 10000, retry: 0, redirect: 'error',
+    }),
+  })
+  try { return await client(url, headers, ttlMs, accept, reuseCached) }
+  catch (error: any) {
+    const busy = (error?.response?.status ?? error?.status) === 429
+    throw createError({
+      statusCode: busy ? 429 : 502,
+      statusMessage: busy ? 'Market data is busy. Try again later.' : 'Market data is unavailable.',
+      data: busy && error.retryAt ? { retryAt: error.retryAt } : undefined,
+    })
+  }
+}
+
+function readOnchain(path: string, ttlMs: number, accept?: ResponseCheck) {
+  const h = hosts()
+  return readMarket(h.onchain + path, h.headers, ttlMs, accept)
+}
+
+export async function cgOnchain(path: string, ttlMs = 60_000, accept?: ResponseCheck) {
+  return (await readOnchain(path, ttlMs, accept)).data
+}
+
+export async function cgCore(path: string, ttlMs = 60_000, accept?: ResponseCheck, reuseCached?: ResponseCheck) {
+  const h = hosts()
+  return (await readMarket(h.core + path, h.headers, ttlMs, accept, reuseCached)).data
+}
+
+const PRICE_TTL_MS = 5 * 60000
+const MINTS_PER_REQUEST = 30
+const MAX_CACHED_MINTS = 4096
+type PriceRow = Record<string, any>
+type BatchResult = Map<string, PriceRow> | null
+const prices = new Map<string, { row?: PriceRow; expires: number }>()
+const pendingPrices = new Map<string, Promise<BatchResult>>()
+
+async function fetchPriceBatch(endpoint: string, headers: HeadersInit, mints: string[]): Promise<BatchResult> {
+  try {
+    const { data, receivedAt } = await readMarket(endpoint + mints.join(','), headers, PRICE_TTL_MS,
+      body => Array.isArray(body?.data))
+    if (!data) return null
+    const rows = new Map<string, PriceRow>()
+    const priceReceivedAt = new Date(receivedAt).toISOString()
+    for (const row of data.data) {
+      if (mints.includes(row?.attributes?.address)) {
+        rows.set(row.attributes.address, { ...row.attributes, priceReceivedAt })
       }
     }
-    throw createError({ statusCode: 502, statusMessage: 'CoinGecko API request failed', data: { status: lastErr?.response?.status } })
-  })().finally(() => inflight.delete(url))
-  inflight.set(url, p)
-  return p
-}
-
-export function cgOnchain(path: string, ttlMs = 60_000) {
-  const h = hosts()
-  return get(h.onchain + path, h.headers, ttlMs)
-}
-
-export function cgCore(path: string, ttlMs = 60_000) {
-  const h = hosts()
-  return get(h.core + path, h.headers, ttlMs)
-}
-
-// Token data for up to 30 addresses per call (price, liquidity, 24h volume).
-export async function cgTokensMulti(network: string, addresses: string[]) {
-  const out = new Map<string, any>() as Map<string, any> & { failed?: number }
-  out.failed = 0
-  const chunks: string[][] = []
-  for (let i = 0; i < addresses.length; i += 30) chunks.push(addresses.slice(i, i + 30))
-  const limit = 3
-  for (let i = 0; i < chunks.length; i += limit) {
-    const res = await Promise.all(
-      chunks.slice(i, i + limit).map((c) => cgOnchain(`/networks/${network}/tokens/multi/${c.join(',')}`).catch(() => null)),
-    )
-    for (const r of res) {
-      if (!r) out.failed!++
-      for (const d of r?.data || []) out.set(d.attributes.address, d.attributes)
+    for (const mint of mints) {
+      const key = endpoint + mint
+      // A successful reply may omit a mint. Remember that answer until it expires.
+      prices.delete(key)
+      prices.set(key, { row: rows.get(mint), expires: receivedAt + PRICE_TTL_MS })
+      if (prices.size > MAX_CACHED_MINTS) prices.delete(prices.keys().next().value!)
     }
+    return rows
+  } finally { for (const mint of mints) pendingPrices.delete(endpoint + mint) }
+}
+
+export async function cgTokensMulti(network: string, addresses: string[], priority?: (mint: string) => number) {
+  const market = new Map<string, PriceRow>()
+  const failed = new Set<string>()
+  const retryAtByMint = new Map<string, number>()
+  const unique = [...new Set(addresses)].sort()
+  if (priority) unique.sort((a, b) => priority(a) - priority(b))
+  const { onchain, headers } = hosts()
+  const endpoint = `${onchain}/networks/${network}/tokens/multi/`
+  let index = 0
+  while (index < unique.length) {
+    const waiting = new Map<string, Promise<BatchResult>>()
+    const missing: string[] = []
+    // Fill up to two new requests with misses, even when there are hits between them.
+    while (index < unique.length && missing.length < 2 * MINTS_PER_REQUEST) {
+      const mint = unique[index++]
+      const key = endpoint + mint
+      const hit = prices.get(key)
+      if (hit && hit.expires > Date.now()) {
+        if (hit.row) market.set(mint, { ...hit.row })
+        continue
+      }
+      const pending = pendingPrices.get(key)
+      if (pending) waiting.set(mint, pending)
+      else missing.push(mint)
+    }
+    for (let i = 0; i < missing.length; i += MINTS_PER_REQUEST) {
+      // Priority chooses the members. A stable URL lets other wallets reuse this batch.
+      const chunk = missing.slice(i, i + MINTS_PER_REQUEST).sort()
+      const request = fetchPriceBatch(endpoint, headers, chunk)
+      for (const mint of chunk) {
+        pendingPrices.set(endpoint + mint, request)
+        waiting.set(mint, request)
+      }
+    }
+    await Promise.all(Array.from(waiting, async ([mint, request]) => {
+      const rows = await request.catch(error => {
+        if (error?.data?.retryAt) retryAtByMint.set(mint, error.data.retryAt)
+        return null
+      })
+      if (!rows) failed.add(mint)
+      else if (rows.has(mint)) market.set(mint, { ...rows.get(mint) })
+    }))
   }
-  return out
+  return { market, failed, retryAtByMint }
 }

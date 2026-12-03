@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Wallet totals layout test</title>
+<p id="status" role="status">Checking the result layout…</p>
+<iframe title="Wallet totals under test" style="height: 460px; border: 0"></iframe>
+<script type="module">
+import { formatMoney, moneyGroups } from '../../utils/display.js'
+import { translate } from '../../utils/messages.js'
+
+const frame = document.querySelector('iframe')
+const status = document.querySelector('#status')
+function check(ok, message) {
+  if (!ok) throw new Error(message)
+}
+
+async function run() {
+  const response = await fetch('../../components/WalletTotals.vue')
+  check(response.ok, 'Could not open WalletTotals.vue')
+  const source = new DOMParser().parseFromString(await response.text(), 'text/html')
+  const template = source.querySelector('template').innerHTML
+  const loaded = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }))
+  frame.srcdoc = '<link rel="stylesheet" href="../../assets/main.css">' +
+    '<div class="page"><div id="app"></div></div>' +
+    '<script src="../../node_modules/vue/dist/vue.global.prod.js"><\/script>'
+  await loaded
+  const doc = frame.contentDocument
+  const { createApp, ref, nextTick } = frame.contentWindow.Vue
+  const figures = ref([])
+  createApp({ template, setup: () => ({ figures }) }).mount(doc.querySelector('#app'))
+
+  for (const [width, scale, language, currency, base, stacked, singleLine] of [
+    [768, 1, 'en', 'usd', 100000, false, true],
+    [320, 1, 'en', 'usd', 100000, true, true],
+    [641, 1, 'es', 'eur', 98765432101234, true, true],
+    [320, 2, 'vi', 'php', 98765432101234, true, false],
+  ]) {
+    frame.style.width = width + 'px'
+    doc.documentElement.style.fontSize = 16 * scale + 'px'
+    const amounts = [base + 100, base + 49.85, base + 79.76]
+    const keys = ['listedFull', 'solanaOnly', 'withExchanges']
+    const rates = { [currency]: 1 }
+    figures.value = ['listed', 'solana', 'exchange'].map((kind, i) => ({
+      kind, label: translate(language, keys[i]),
+      amount: moneyGroups(amounts[i], currency, rates, language),
+    }))
+    await nextTick()
+    frame.getBoundingClientRect() // Apply the new viewport before measuring its contents.
+    const cells = [...doc.querySelectorAll('.headline .fig')]
+    const scenario = width + 'px / ' + language + ' / ' + scale + 'x'
+    check(cells.length === 3, scenario + ' missing total')
+    check((cells[1].offsetTop < cells[2].offsetTop) === stacked, scenario + ' wrong row layout')
+    for (const [i, cell] of cells.entries()) {
+      const value = cell.querySelector('dd')
+      check(cell.querySelector('dt').textContent === figures.value[i].label, scenario + ' wrong label')
+      check(value.textContent === formatMoney(amounts[i], currency, rates, false, language), scenario + ' changed amount')
+      const box = cell.getBoundingClientRect()
+      const lines = new Set()
+      const walker = doc.createTreeWalker(value, NodeFilter.SHOW_TEXT)
+      while (walker.nextNode()) {
+        if (!walker.currentNode.data) continue
+        const range = doc.createRange()
+        range.selectNodeContents(walker.currentNode)
+        const rects = [...range.getClientRects()]
+        check(rects.length === 1, scenario + ' split a digit group')
+        const rect = rects[0]
+        check(rect.left >= box.left - 1 && rect.right <= box.right + 1, scenario + ' clipped digits')
+        lines.add(rect.top)
+      }
+      if (i > 0) check((lines.size === 1) === singleLine, scenario + ' unexpected number of lines')
+    }
+    check(doc.documentElement.scrollWidth <= doc.documentElement.clientWidth, scenario + ' horizontal overflow')
+  }
+  status.textContent = 'Passed all four layout checks.'
+}
+
+run().catch(error => { status.textContent = 'Failed. ' + error.message; throw error })
+</script>
+</html>
