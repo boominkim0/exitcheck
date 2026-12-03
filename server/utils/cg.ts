@@ -23,7 +23,7 @@ async function readMarket(url: string, headers: HeadersInit, ttlMs: number, acce
     includeReceivedAt: true,
     perMinute: useRuntimeConfig().coingeckoRequestsPerMinute || process.env.COINGECKO_REQUESTS_PER_MINUTE,
     fetchJson: (path: string, auth: HeadersInit) => $fetch(path, {
-      headers: auth, timeout: 10000, retry: 0, redirect: 'error',
+      headers: auth, timeout: 10000, retry: 0, redirect: 'manual', // Cloudflare Workers do not support redirect: 'error'
     }),
   })
   try { return await client(url, headers, ttlMs, accept, reuseCached) }
