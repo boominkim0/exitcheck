@@ -82,7 +82,7 @@ test('the offline method table accounts for the whole sample estimate at every s
   for (const [size, amount] of [['25', '19.94'], ['50', '33.23'], ['75', '42.73'], ['100', '49.85']]) {
     const { stdout, status, stderr } = demo(size)
     assert.equal(status, 0, stderr)
-    assert.ok(stdout.includes('Where does this sale estimate come from?\nMethod | Token types | Amount counted\nSolana pool model | 1 | $' + amount + '\n'))
+    assert.ok(stdout.includes('How we estimate the sale\nMethod | Token types | Amount counted\nSolana pool model | 1 | $' + amount + '\n'))
     assert.doesNotMatch(stdout, /^(?:Jupiter quote|Exchange volume model)/m)
   }
 })

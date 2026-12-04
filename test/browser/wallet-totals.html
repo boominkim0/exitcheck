@@ -5,13 +5,385 @@
 <p id="status" role="status">Checking the result layout…</p>
 <iframe title="Wallet totals under test" style="height: 460px; border: 0"></iframe>
 <script type="module">
-import { formatMoney, moneyGroups } from '../../utils/display.js'
-import { translate } from '../../utils/messages.js'
+import { formatMoney, formatPercent, moneyGroups } from '../../utils/display.js'
+import { languages, translate } from '../../utils/messages.js'
 
 const frame = document.querySelector('iframe')
 const status = document.querySelector('#status')
 function check(ok, message) {
   if (!ok) throw new Error(message)
+}
+
+// From the project root, run the Vue screen tests with
+// EXITCHECK_LAYOUT_SCREENS=test/browser/mobile-screens.json, then open this page with ?screens.
+async function checkMobileScreens() {
+  const response = await fetch('./mobile-screens.json', { cache: 'no-store' })
+  check(response.ok, 'Run the Vue screen tests with EXITCHECK_LAYOUT_SCREENS first')
+  const screens = await response.json()
+  frame.style.cssText = 'width: 360px; height: 640px; border: 0'
+  frame.setAttribute('sandbox', 'allow-same-origin')
+  const loaded = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }))
+  frame.srcdoc = '<!doctype html><link rel="stylesheet" href="../../assets/main.css"><body></body>'
+  await loaded
+  const doc = frame.contentDocument
+  let count = 0
+  const expectedGapPercent = { quarter: 20.2, half: 33.5, threeQuarters: 43, full: 50.2, noGap: 0, fullGap: 100 }
+  for (const [code, { locale }] of Object.entries(languages)) {
+    doc.documentElement.lang = locale
+    const views = { home: null, phantomPending: null, full: 1, quarter: 0.25, half: 0.5, threeQuarters: 0.75,
+      largeFull: 1, searchEmpty: 0.75, withExchanges: 1, roundedHalf: 0.5, roundedThreeQuarters: 0.75,
+      splitFull: 1, groupedFull: 1, expandedToken: 1, missingPrices: 0.25, noGap: 1, fullGap: 1, localCurrency: 1,
+      mixedCoverage: 1, practiceQuarter: 0.25, scanLimit: 0.25, incompleteBalances: 0.25, missingVolume: 1, unverifiedSupply: 1 }
+    for (const [view, share] of Object.entries(views)) {
+      const scenario = code + ' / ' + view
+      check(screens[code]?.[view], scenario + ' missing screen')
+      doc.body.innerHTML = screens[code][view]
+      const one = selector => doc.querySelector(selector)
+      const width = doc.documentElement.clientWidth
+      check(width === 360 && doc.compatMode === 'CSS1Compat', scenario + ' wrong viewport')
+      check(one('.settings select').value === code, scenario + ' wrong language in selector')
+      const fits = () => check(doc.documentElement.scrollWidth === width, scenario + ' horizontal overflow')
+      fits()
+      if (view === 'home' || view === 'practiceQuarter') {
+        const note = one(view === 'home' ? '#practice-data' : '.who > span')
+        const range = doc.createRange()
+        range.selectNodeContents(note)
+        const lines = range.getClientRects()
+        const box = note.parentElement.getBoundingClientRect()
+        check(note.textContent === translate(code, 'practiceData') && lines.length === 1 &&
+          lines[0].width > 0 && lines[0].left >= box.left - 1 && lines[0].right <= box.right + 1,
+          scenario + ' sample data and currency must fit on one line')
+        if (view === 'home') {
+          const button = one('[aria-describedby="practice-data"]').getBoundingClientRect()
+          check(lines[0].left >= button.right && lines[0].top >= button.top && lines[0].bottom <= button.bottom,
+            scenario + ' practice note must fit beside the button')
+        }
+      }
+      if (share === null) {
+        const title = one('.hero h1')
+        const range = doc.createRange()
+        const phantom = one('button[aria-describedby="phantom-access"]')
+        const pending = view === 'phantomPending'
+        check(phantom.disabled === pending && phantom.textContent === translate(code, pending ? 'connecting' : 'phantom'),
+          scenario + ' wrong Phantom connection state')
+        const buttonBox = phantom.getBoundingClientRect()
+        range.selectNodeContents(phantom)
+        const buttonLines = range.getClientRects()
+        range.selectNodeContents(one('#phantom-access'))
+        const hintLines = range.getClientRects()
+        check(buttonBox.height >= 44 && buttonLines.length === 1 && hintLines.length === 1 &&
+          hintLines[0].left >= buttonBox.right && hintLines[0].right <= width &&
+          hintLines[0].top < buttonLines[0].bottom && hintLines[0].bottom > buttonLines[0].top,
+          scenario + ' Phantom button and read-only hint should share one line')
+        range.selectNodeContents(title)
+        const lines = [...range.getClientRects()]
+        const bounds = title.getBoundingClientRect()
+        check(title.textContent === translate(code, 'hero') && lines.length > 0 && lines.length <= 2 &&
+          lines.every(line => line.width > 0 && line.left >= bounds.left - 1 && line.right <= bounds.right + 1),
+          scenario + ' home title must fit within two lines')
+        const submit = one('.hero button[type="submit"]').getBoundingClientRect()
+        check(submit.height > 0 && submit.top >= bounds.bottom && submit.bottom <= doc.documentElement.clientHeight,
+          scenario + ' check wallet button must be visible below the title without scrolling')
+        const samples = one('[aria-labelledby="public-wallets"]')
+        const choices = [...samples.querySelectorAll('button')]
+        const group = samples.getBoundingClientRect()
+        let end = group.left
+        check(choices.length === 3, scenario + ' expected three public wallets')
+        for (const choice of choices) {
+          const box = choice.getBoundingClientRect()
+          check(box.top === choices[0].getBoundingClientRect().top && box.left >= end && box.right <= group.right &&
+            box.width >= 44 && box.height >= 44, scenario + ' public wallet buttons must fit on one row')
+          range.selectNodeContents(choice)
+          const parts = [...range.getClientRects()].filter(rect => rect.width > 0)
+          const middle = box.top + box.height / 2
+          check(parts.length > 0 && parts.every(rect => rect.left >= box.left - 1 && rect.right <= box.right + 1 &&
+            rect.top <= middle && middle <= rect.bottom), scenario + ' wallet letter or address clipped or wrapped')
+          end = box.right
+        }
+        const input = one('#wallet-address')
+        const style = doc.defaultView.getComputedStyle(input)
+        const ctx = doc.createElement('canvas').getContext('2d')
+        ctx.font = doc.defaultView.getComputedStyle(input, '::placeholder').font
+        const space = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+        check(ctx.measureText(input.placeholder).width <= space, scenario + ' clipped address hint')
+      } else {
+        check(one('.size-options .selected input:checked')?.value === String(share),
+          scenario + ' wrong selected sale size')
+        const range = doc.createRange()
+        const estimate = view === 'withExchanges' ? '.headline .exchange' : '.headline .sale'
+        if (view === 'practiceQuarter') {
+          const panel = one('.size-comparison')
+          panel.querySelector('summary').click()
+          const hint = panel.querySelector('#size-help p')
+          range.selectNodeContents(hint)
+          check(range.getClientRects().length === 1, scenario + ' per-token hint must fit on one line')
+          for (const cell of panel.querySelectorAll('thead th')) {
+            range.selectNodeContents(cell)
+            const text = range.getBoundingClientRect()
+            const box = cell.getBoundingClientRect()
+            check(text.width > 0 && text.left >= box.left && text.right <= box.right,
+              scenario + ' sale size heading exceeds its column')
+          }
+          range.selectNodeContents(panel.querySelector('thead th:last-child'))
+          check(range.getClientRects().length <= 2, scenario + ' listed value heading exceeds two lines')
+          fits()
+          panel.querySelector('summary').click()
+        }
+        if (view === 'quarter') {
+          for (const [selector, key, amountColumn, usd] of [
+            ['.estimate-methods', 'methodsTitle', 2, 19.94],
+            ['.gap-breakdown', 'gapTitle', 1, 5.06],
+          ]) {
+            const panel = one(selector)
+            const summary = panel.querySelector('summary')
+            check(!panel.open && summary.textContent === translate(code, key), scenario + ' wrong title for ' + selector)
+            range.selectNodeContents(summary)
+            const lines = range.getClientRects()
+            const box = summary.getBoundingClientRect()
+            check(lines.length === 1 && lines[0].width > 0 && lines[0].left >= box.left - 1 && lines[0].right <= box.right + 1,
+              scenario + ' title should fit on one line: ' + summary.textContent)
+            summary.click()
+            const cell = panel.querySelector('tbody tr').cells[amountColumn]
+            check(panel.open && cell.getBoundingClientRect().height > 0 &&
+              cell.textContent === formatMoney(usd, 'usd', { usd: 1 }, false, code), scenario + ' wrong amount in ' + selector)
+            fits()
+            summary.click()
+            check(!panel.open, scenario + ' could not close ' + selector)
+          }
+        }
+        if (view === 'mixedCoverage') {
+          const panel = one('.size-comparison')
+          check(!panel.open, scenario + ' comparison should start closed')
+          panel.querySelector('summary').click()
+          const total = one('#size-coverage')
+          const counts = [...panel.querySelectorAll('tbody small')]
+          check(total.textContent === translate(code, 'sizeCoverage', { checked: 3 }) && counts.length === 4,
+            scenario + ' missing checked total or sale counts')
+          for (const label of [total, ...counts]) {
+            range.selectNodeContents(label)
+            const lines = range.getClientRects()
+            const box = label.getBoundingClientRect()
+            check(lines.length === 1 && lines[0].width > 0 && lines[0].left >= box.left - 1 && lines[0].right <= box.right + 1,
+              scenario + ' token count should fit on one line')
+          }
+          fits()
+          panel.querySelector('summary').click()
+        }
+        if (view === 'localCurrency') {
+          const currency = { en: 'gbp', ko: 'krw', es: 'eur', pt: 'brl', vi: 'vnd' }[code]
+          const [languageSelect, currencySelect] = doc.querySelectorAll('.settings select')
+          check(currencySelect.value === currency, scenario + ' wrong display currency')
+          const settings = one('.settings').getBoundingClientRect()
+          const fields = [languageSelect, currencySelect].map(select => {
+            range.selectNodeContents(select.parentElement.firstChild)
+            const label = range.getBoundingClientRect()
+            const field = select.getBoundingClientRect()
+            check(label.width > 0 && label.left >= settings.left && label.right <= field.left &&
+              label.top >= field.top && label.bottom <= field.bottom && field.right <= settings.right && field.height >= 44,
+              scenario + ' setting label or control does not fit')
+            return field
+          })
+          check(fields[0].top === fields[1].top && fields[0].right <= currencySelect.parentElement.getBoundingClientRect().left,
+            scenario + ' language and currency must share one row')
+          for (const amount of doc.querySelectorAll('.headline dd')) {
+            const box = amount.getBoundingClientRect()
+            for (const group of amount.querySelectorAll('.amount-group')) {
+              range.selectNodeContents(group)
+              const parts = [...range.getClientRects()].filter(rect => rect.width > 0)
+              check(parts.length && parts.every(r => r.top === parts[0].top &&
+                r.left >= box.left - 1 && r.right <= box.right + 1),
+                scenario + ' currency sign or digit group clipped or split: ' + group.textContent)
+            }
+          }
+          const methods = one('.estimate-methods')
+          const gapTable = one('.gap-breakdown')
+          const [method, tokens, estimateAmount] = methods.querySelector('tbody tr').cells
+          const [token, gapAmount, gapShare] = gapTable.querySelector('tbody tr').cells
+          check(method.textContent === translate(code, 'methodJupiter') && tokens.textContent === '1' &&
+            estimateAmount.textContent === one(estimate + ' dd').textContent,
+            scenario + ' expected the full estimate from one Jupiter quote')
+          const walletGap = translate(code, 'difference', { amount: gapAmount.textContent, percent: formatPercent(0.6, code) })
+          check(token.textContent === 'SAMPLE' && gapShare.textContent === formatPercent(1, code) && one('.sale-gap').textContent === walletGap,
+            scenario + ' expected the full wallet gap on the SAMPLE row')
+          for (const [panel, amount] of [[methods, estimateAmount], [gapTable, gapAmount]]) {
+            const summary = panel.querySelector('summary')
+            summary.click()
+            for (const cell of panel.querySelectorAll('th, td')) {
+              range.selectNodeContents(cell)
+              const text = range.getBoundingClientRect()
+              const box = cell.getBoundingClientRect()
+              check(text.width > 0 && text.left >= box.left - 1 && text.right <= box.right + 1,
+                scenario + ' text exceeds its column in ' + panel.className)
+            }
+            range.selectNodeContents(amount)
+            check(range.getClientRects().length === 1,
+              scenario + ' the amount and currency must fit on one line in ' + panel.className)
+            fits()
+            summary.click()
+          }
+        }
+        if (Object.hasOwn(expectedGapPercent, view)) {
+          const bar = one('.gap-bar')
+          const track = bar.getBoundingClientRect()
+          const fill = bar.firstElementChild.getBoundingClientRect()
+          check(track.width > 0 && track.height > 0 && fill.height === track.height &&
+            Math.abs(fill.width - track.width * expectedGapPercent[view] / 100) < 0.5,
+            scenario + ' bar width must match the displayed difference')
+          check(bar.getAttribute('aria-hidden') === 'true' && one('.sale-gap').nextElementSibling === bar,
+            scenario + ' the visual bar must accompany the readable difference')
+        }
+        if (view === 'roundedHalf' || view === 'roundedThreeQuarters') {
+          range.selectNodeContents(one('.fig.listed dt'))
+          check(range.getClientRects().length <= 2, scenario + ' rounded sale label exceeds two lines')
+        }
+        if (view === 'withExchanges') {
+          const label = one(estimate + ' dt')
+          range.selectNodeContents(label)
+          const lines = range.getClientRects()
+          const box = label.getBoundingClientRect()
+          check(lines.length === 1 && lines[0].width > 0 && lines[0].left >= box.left && lines[0].right <= box.right,
+            scenario + ' exchange estimate label must fit on one line')
+        }
+        for (const selector of ['.fig.listed dt', '.fig.listed dd', estimate + ' dd', '.sale-gap']) {
+          range.selectNodeContents(one(selector))
+          const rect = range.getBoundingClientRect()
+          check(rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= width &&
+            rect.top >= 0 && rect.bottom <= doc.documentElement.clientHeight,
+            scenario + ' amount outside the first screen: ' + selector)
+        }
+        range.selectNodeContents(one('.sale-sizes legend'))
+        check(range.getClientRects().length === 1, scenario + ' sale size label wraps')
+        const sizes = [...doc.querySelectorAll('.size-options label')].map(el => el.getBoundingClientRect())
+        check(sizes.length === 4 && sizes.every(r => r.top === sizes[0].top && r.bottom <= 640),
+          scenario + ' sale sizes must fit in the first screen')
+        const buttons = [...doc.querySelectorAll('.actions button')].map(el => el.getBoundingClientRect())
+        check(buttons.length === (view === 'practiceQuarter' ? 3 : 5) && buttons.every(r => r.top === buttons[0].top),
+          scenario + ' wallet menu wraps')
+        if (view === 'full' || view === 'groupedFull') {
+          const group = one('.group.paper')
+          const count = view === 'full' ? 1 : 2
+          const rows = [...group.querySelectorAll('.row')]
+          const subtotal = group.querySelector('.gsum')
+          check(rows.length === count && Boolean(subtotal) === (count > 1), scenario + ' wrong group subtotal')
+          for (const label of group.querySelectorAll('.row .nm b, .row .nm small')) {
+            const lineHeight = parseFloat(doc.defaultView.getComputedStyle(label).lineHeight)
+            check(label.clientHeight > 0 && label.clientHeight <= Math.ceil(lineHeight),
+              scenario + ' collapsed token label takes more than one line')
+          }
+          const amounts = rows.flatMap(row => [row.querySelector('.shown'), row.querySelector('.get')])
+          if (subtotal) amounts.push(...subtotal.children)
+          for (const amount of amounts) {
+            range.selectNodeContents(amount)
+            const rect = range.getBoundingClientRect()
+            const container = amount.closest('.row, .ghead').getBoundingClientRect()
+            check(rect.width > 0 && rect.height > 0 && rect.left >= container.left && rect.right <= container.right,
+              scenario + ' group or token amount clipped')
+          }
+        }
+        if (view === 'searchEmpty') {
+          check(one('#token-search').value && !one('.row'), scenario + ' expected an empty search result')
+          range.selectNodeContents(one('.token-search [role="status"] p'))
+          check(range.getClientRects().length === 1, scenario + ' empty search message wraps')
+        }
+        if (view === 'expandedToken') {
+          const row = one('.row[aria-expanded="true"]')
+          check(row && doc.getElementById(row.getAttribute('aria-controls')), scenario + ' missing token detail')
+          for (const label of row.querySelectorAll('.nm b, .nm small')) {
+            range.selectNodeContents(label)
+            const lines = [...range.getClientRects()]
+            const box = label.getBoundingClientRect()
+            check(lines.length > 1 && lines.every(line => line.left >= box.left - 1 &&
+              line.right <= box.right + 1 && line.top >= box.top - 1 && line.bottom <= box.bottom + 1),
+              scenario + ' expanded token label is clipped: ' + label.textContent)
+          }
+        }
+        if (view === 'splitFull') {
+          const panel = one('.split-sales')
+          const summary = panel.querySelector('summary')
+          const closedHeight = panel.getBoundingClientRect().height
+          check(!panel.open && closedHeight === summary.getBoundingClientRect().height && closedHeight >= 44,
+            scenario + ' closed comparison should show just its title')
+          summary.click()
+          const table = panel.querySelector('table')
+          check(panel.open && table.tBodies[0].rows.length === 4 && table.getBoundingClientRect().height > 0 &&
+            panel.getBoundingClientRect().height >= closedHeight + table.getBoundingClientRect().height,
+            scenario + ' opened comparison should show all sale sizes')
+          for (const cell of table.querySelectorAll('th, td')) {
+            range.selectNodeContents(cell)
+            const text = range.getBoundingClientRect()
+            const box = cell.getBoundingClientRect()
+            check(text.width > 0 && text.left >= box.left && text.right <= box.right,
+              scenario + ' split-sale text exceeds its column')
+          }
+          fits()
+          summary.click()
+          check(!panel.open && panel.getBoundingClientRect().height === closedHeight,
+            scenario + ' comparison did not collapse')
+        }
+      }
+      for (const summary of doc.querySelectorAll('.notice summary')) {
+        const range = doc.createRange()
+        range.selectNodeContents(summary)
+        const lines = [...range.getClientRects()].filter(rect => rect.width > 0)
+        const box = summary.getBoundingClientRect()
+        check(lines.length && lines.every(r => r.top < lines[0].bottom && r.bottom > lines[0].top &&
+          r.left >= box.left - 1 && r.right <= box.right + 1), scenario + ' notice wraps or clips')
+      }
+      if (['missingPrices', 'incompleteBalances', 'missingVolume', 'unverifiedSupply'].includes(view)) {
+        const notice = one('details.coverage')
+        const summary = notice.querySelector('summary')
+        const reasons = {
+          missingPrices: [translate(code, 'partialPrices')],
+          incompleteBalances: [translate(code, 'missingBalanceSources', { sources: translate(code, 'token2022'), refresh: translate(code, 'refresh') })],
+          missingVolume: [translate(code, 'volumeCoverage', { found: 0, eligible: 1 })],
+          unverifiedSupply: [translate(code, 'supplyUnavailable', { count: 2 }), translate(code, 'supplyOverLimit', { count: 3 })],
+        }[view]
+        const title = translate(code, view) + ' ' + translate(code, 'noticeDetails')
+        check(!notice.open && notice.innerText.trim() === title, scenario + ' expected only the warning title and details link')
+        summary.click()
+        check(notice.open && reasons.every(reason => notice.innerText.includes(reason)), scenario + ' missing warning details')
+        fits()
+        summary.click()
+        check(!notice.open && notice.innerText.trim() === title, scenario + ' warning details did not close')
+      }
+      if (view === 'scanLimit') {
+        const notice = one('details.coverage')
+        const summary = notice.querySelector('summary')
+        const title = translate(code, 'scanCount', { checked: 600, total: 625 })
+        const reason = translate(code, 'scanStopped')
+        check(!notice.open && summary.innerText === title + ' ' + translate(code, 'noticeDetails') &&
+          !notice.innerText.includes(reason), scenario + ' expected only the count and details link')
+        summary.click()
+        check(notice.open && notice.innerText.includes(reason), scenario + ' missing scan limit explanation')
+        fits()
+        summary.click()
+        check(!notice.open, scenario + ' scan limit details did not close')
+      }
+      if (view === 'home' || view === 'full') {
+        const help = one('.sale-help')
+        check(!help.open, scenario + ' sale example should start closed')
+        help.querySelector('summary').click()
+        const captions = [...help.querySelectorAll('figcaption')]
+        check(help.open && captions.length === 2, scenario + ' missing sale example')
+        for (const [i, amount] of [9, 6].entries()) {
+          const key = i === 0 ? 'helpLast' : 'helpNext'
+          const title = captions[i].querySelector('b')
+          const range = doc.createRange()
+          range.selectNodeContents(title)
+          const lines = range.getClientRects()
+          const box = captions[i].getBoundingClientRect()
+          check(title.textContent === translate(code, key) && title.textContent.includes(String(amount)) &&
+            captions[i].innerText.includes(translate(code, key + 'Body')), scenario + ' wrong sale example')
+          check(lines.length === 1 && lines[0].width > 0 && lines[0].left >= box.left && lines[0].right <= box.right,
+            scenario + ' sale example amount must fit on one line')
+        }
+      }
+      for (const details of doc.querySelectorAll('details')) details.open = true
+      fits()
+      count++
+    }
+  }
+  return count
 }
 
 async function run() {
@@ -21,7 +393,7 @@ async function run() {
   const template = source.querySelector('template').innerHTML
   const loaded = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }))
   frame.srcdoc = '<link rel="stylesheet" href="../../assets/main.css">' +
-    '<div class="page"><div id="app"></div></div>' +
+    '<div class="page"><main class="result"><div class="sale-summary"><div id="app"></div></div></main></div>' +
     '<script src="../../node_modules/vue/dist/vue.global.prod.js"><\/script>'
   await loaded
   const doc = frame.contentDocument
@@ -29,18 +401,21 @@ async function run() {
   const figures = ref([])
   createApp({ template, setup: () => ({ figures }) }).mount(doc.querySelector('#app'))
 
-  for (const [width, scale, language, currency, base, stacked, singleLine] of [
-    [768, 1, 'en', 'usd', 100000, false, true],
-    [320, 1, 'en', 'usd', 100000, true, true],
-    [641, 1, 'es', 'eur', 98765432101234, true, true],
-    [320, 2, 'vi', 'php', 98765432101234, true, false],
-  ]) {
+  const cases = [
+    [768, 1, 'en', 'usd', 100000, false, true, 'exchange'],
+    [320, 1, 'en', 'usd', 100000, true, true, 'sale'],
+    [641, 1, 'es', 'eur', 98765432101234, true, true, 'exchange'],
+    [320, 2, 'vi', 'php', 98765432101234, true, false, 'exchange'],
+    ...Object.keys(languages).map(lang => [360, 1, lang, 'usd', 0, true, true, 'sale']),
+  ]
+  for (const [width, scale, language, currency, base, stacked, singleLine, kind] of cases) {
     frame.style.width = width + 'px'
+    doc.documentElement.lang = languages[language].locale
     doc.documentElement.style.fontSize = 16 * scale + 'px'
-    const amounts = [base + 100, base + 49.85, base + 79.76]
-    const keys = ['listedFull', 'solanaOnly', 'withExchanges']
+    const amounts = [base + 100, base + 49.85]
+    const keys = ['listedFull', kind === 'sale' ? 'saleNow' : 'saleNowWithExchanges']
     const rates = { [currency]: 1 }
-    figures.value = ['listed', 'solana', 'exchange'].map((kind, i) => ({
+    figures.value = ['listed', kind].map((kind, i) => ({
       kind, label: translate(language, keys[i]),
       amount: moneyGroups(amounts[i], currency, rates, language),
     }))
@@ -48,8 +423,11 @@ async function run() {
     frame.getBoundingClientRect() // Apply the new viewport before measuring its contents.
     const cells = [...doc.querySelectorAll('.headline .fig')]
     const scenario = width + 'px / ' + language + ' / ' + scale + 'x'
-    check(cells.length === 3, scenario + ' missing total')
-    check((cells[1].offsetTop < cells[2].offsetTop) === stacked, scenario + ' wrong row layout')
+    check(cells.length === 2, scenario + ' expected two totals')
+    check((cells[1].getBoundingClientRect().top >= cells[0].getBoundingClientRect().bottom) === stacked, scenario + ' wrong row layout')
+    const styles = el => doc.defaultView.getComputedStyle(el)
+    check(styles(cells[0].querySelector('.amount-group')).textDecorationLine === 'line-through', scenario + ' missing strike')
+    check(styles(cells[1].querySelector('dd')).color === 'rgb(95, 227, 154)', scenario + ' estimate is not green')
     for (const [i, cell] of cells.entries()) {
       const value = cell.querySelector('dd')
       check(cell.querySelector('dt').textContent === figures.value[i].label, scenario + ' wrong label')
@@ -71,7 +449,69 @@ async function run() {
     }
     check(doc.documentElement.scrollWidth <= doc.documentElement.clientWidth, scenario + ' horizontal overflow')
   }
-  status.textContent = 'Passed all four layout checks.'
+  const appResponse = await fetch('../../app.vue')
+  check(appResponse.ok, 'Could not open app.vue')
+  const pageSource = new DOMParser().parseFromString(await appResponse.text(), 'text/html')
+  const walletView = pageSource.querySelector('template').content.querySelector('main > template')
+  const actions = walletView.content.querySelector('.actions')
+  const menuMount = doc.createElement('div')
+  menuMount.className = 'who'
+  const result = doc.querySelector('.result')
+  result.append(menuMount)
+  const locale = ref('en')
+  const loading = ref(false)
+  const noop = () => {}
+  createApp({
+    template: actions.outerHTML,
+    setup: () => ({
+      t: key => translate(locale.value, key), practice: false, wallet: { tokens: [{}] }, loading,
+      saveCard: noop, saveCsv: noop, copyLink: noop, stopCheck: noop, check: noop, reset: noop,
+    }),
+  }).mount(menuMount)
+  let menuCases = 0
+  frame.style.width = '360px'
+  doc.documentElement.style.fontSize = ''
+  for (const lang of Object.keys(languages)) {
+    locale.value = lang
+    doc.documentElement.lang = languages[lang].locale
+    for (const refreshing of [false, true]) {
+      loading.value = refreshing
+      await nextTick()
+      const buttons = [...menuMount.querySelectorAll('button')]
+      const scenario = lang + (refreshing ? ' during refresh' : ' after lookup')
+      check(buttons.length === 5, scenario + ' missing wallet action')
+      const boxes = buttons.map(button => button.getBoundingClientRect())
+      const right = doc.querySelector('.page').getBoundingClientRect().right
+      check(boxes.every(box => box.top === boxes[0].top && box.height >= 44), scenario + ' menu wraps or target too small')
+      check(boxes[0].left >= 0 && boxes.at(-1).right <= right, scenario + ' clipped menu')
+      const range = doc.createRange()
+      for (const button of buttons) {
+        range.selectNodeContents(button)
+        check(range.getClientRects().length === 1, scenario + ' label wraps')
+      }
+      menuCases++
+    }
+  }
+  const heading = doc.importNode(walletView.content.querySelector('h1'), true)
+  heading.textContent = translate(locale.value, 'result')
+  result.prepend(heading)
+  if (!document.hasFocus()) {
+    status.textContent = 'Layout checks passed. Focus this tab to check the result heading.'
+    await new Promise(resolve => window.addEventListener('focus', resolve, { once: true }))
+  }
+  heading.focus({ focusVisible: true })
+  check(doc.activeElement === heading && heading.getAttribute('tabindex') === '-1', 'Result heading must take focus without a tab stop')
+  check(heading.matches(':focus-visible'), 'Keep the test page focused to check the keyboard indicator')
+  const style = doc.defaultView.getComputedStyle(heading)
+  check(style.outlineStyle === 'none' && style.textDecorationLine === 'underline', 'Focused heading needs a text underline without a box')
+  const nextButton = menuMount.querySelector('button')
+  nextButton.focus()
+  check(doc.activeElement === nextButton && style.textDecorationLine === 'none', 'Heading underline must clear when focus moves')
+  let passed = 'Passed ' + cases.length + ' totals, ' + menuCases + ' action menu checks and the result heading focus check.'
+  if (new URLSearchParams(location.search).has('screens')) {
+    passed += ' Passed ' + await checkMobileScreens() + ' full-page layouts at 360px.'
+  }
+  status.textContent = passed
 }
 
 run().catch(error => { status.textContent = 'Failed. ' + error.message; throw error })

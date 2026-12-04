@@ -112,7 +112,7 @@ test('a stake account explains its SOL on screen and PNG, then lets the reader c
   const note = translate('en', 'stakeAccountBalance', { amount: '2' })
   function card() {
     lines.length = 0
-    click('Save result as PNG')
+    click('PNG')
     return lines.join(' ')
   }
   await settle()
@@ -130,7 +130,7 @@ test('a stake account explains its SOL on screen and PNG, then lets the reader c
   await settle()
   assert.equal(document.querySelector('.fig.sale dd').textContent.trim(), '€9.97')
   assert.ok(card().includes(note))
-  click('Check another wallet')
+  click('Another wallet')
   await settle()
   const input = document.querySelector('#wallet-address')
   assert.equal(document.activeElement, input)
@@ -192,7 +192,7 @@ test('a token account opens its owner only on request and keeps the sale size on
   assert.equal(document.querySelector('.fig.sale'), null)
   assert.equal(document.querySelector('.owner-check code').textContent, owner)
   assert.equal(localStorage.getItem('exitcheck:recent-wallets'), null)
-  const saveCard = [...document.querySelectorAll('button')].find(button => button.textContent === 'Save result as PNG')
+  const saveCard = [...document.querySelectorAll('button')].find(button => button.textContent === 'PNG')
   saveCard.click()
   assert.ok(lines.includes('Account check'))
   assert.match(lines.join(' '), /This token account holds tokens for its owner/)
@@ -241,7 +241,7 @@ test('a mint offers manual entry and a refresh drops an owner shortcut it can no
   assert.ok(document.querySelector('.result').textContent.includes(messages.en.tokenProgramNote))
   assert.ok(document.querySelector('.result').textContent.includes(messages.en.enterWalletAddress))
   assert.equal(document.querySelector('.owner-check'), null)
-  click('Check another wallet')
+  click('Another wallet')
   await settle()
   assert.equal(document.activeElement.id, 'wallet-address')
   assert.equal(localStorage.getItem('exitcheck:recent-wallets'), null)
@@ -273,7 +273,7 @@ test('Back and Forward restore the practice screen, its last sale size and keybo
   assert.equal(document.activeElement.id, 'wallet-address')
   await traverseHistory('forward')
   assertPractice()
-  click('Check another wallet')
+  click('Another wallet')
   await settle()
   assert.equal(history.length, 3)
   await traverseHistory('back')
@@ -309,7 +309,7 @@ test('revisiting a live link checks it again at the saved size and ignores a sup
   assert.equal(estimate(), '$19.94')
   assert.equal(history.length, 1)
   click('Refresh')
-  click('Check another wallet')
+  click('Another wallet')
   await settle()
   click('Clear recent wallets')
   await settle()
@@ -523,7 +523,8 @@ test('retrying a stopped wallet link keeps its size and stopping a refresh keeps
   assert.ok(detail)
   button('Refresh').click()
   await settle()
-  const stop = button('Stop checking')
+  const stop = button('Stop')
+  assert.equal(stop.getAttribute('aria-label'), 'Stop checking')
   stop.focus()
   stop.click()
   await settle()
@@ -854,6 +855,7 @@ test('global volume coverage explains a partial estimate and clears after refres
   const address = '1'.repeat(32)
   setupDom(t, '?w=' + address)
   const { languages, translate } = await import('../../utils/messages.js')
+  const retryAt = Date.parse('2026-01-01T00:01:00Z')
   const tokens = ['2', '3', '4'].map((suffix, i) => ({
     mint: '1'.repeat(31) + suffix, name: 'Token ' + suffix, symbol: 'T' + suffix,
     amount: 10, rawAmount: '1000', decimals: 2, hasMarket: true, paperUsd: 10, priceUsd: 1,
@@ -862,7 +864,7 @@ test('global volume coverage explains a partial estimate and clears after refres
   // First open an older wallet response, then refresh twice on the same page.
   let checks = 0
   globalThis.$fetch = async url => {
-    if (url === '/api/rates') return { rates: { usd: 1 } }
+    if (url === '/api/rates') throw Object.assign(new Error('Rate limit'), { statusCode: 429, data: { retryAt } })
     assert.equal(url, '/api/wallet/' + address)
     checks++
     if (checks === 3) tokens[2].globalVolume24hUsd = 160
@@ -872,7 +874,7 @@ test('global volume coverage explains a partial estimate and clears after refres
   const app = await mountPage()
   t.after(() => app.unmount())
   const settle = () => new Promise(resolve => setImmediate(resolve))
-  const warning = () => document.querySelector('.result div.coverage')
+  const warning = () => document.querySelector('.result details.coverage')
   const estimate = () => document.querySelector('.fig.exchange dd').textContent.trim()
   async function refresh(language) {
     const button = [...document.querySelectorAll('button')].find(el => el.textContent === translate(language, 'refresh'))
@@ -880,6 +882,14 @@ test('global volume coverage explains a partial estimate and clears after refres
     await settle()
   }
   await settle()
+  const rateNotice = document.querySelector('details.rate-notice')
+  const rateSummary = rateNotice.querySelector('summary')
+  assert.equal(rateNotice.open, false)
+  assert.equal(warning().open, false)
+  assert.equal(warning().querySelector('summary strong').textContent, translate('en', 'missingVolume'))
+  warning().querySelector('summary').click()
+  assert.equal(warning().open, true)
+  assert.equal(rateNotice.open, false)
   assert.ok(warning().textContent.includes(translate('en', 'partialVolume')))
   await refresh('en')
   assert.equal(estimate(), '$17.95')
@@ -890,6 +900,17 @@ test('global volume coverage explains a partial estimate and clears after refres
     select.value = language
     select.dispatchEvent(new window.Event('change'))
     await settle()
+    const copy = (key, values) => translate(language, key, values)
+    assert.equal(warning().querySelector('summary').textContent, copy('missingVolume') + ' ' + copy('noticeDetails'))
+    assert.equal(rateSummary.textContent, copy('ratesUsdOnly') + ' ' + copy('noticeDetails'))
+    rateSummary.click()
+    assert.equal(rateNotice.open, true)
+    const time = new Date(retryAt).toLocaleString(languages[language].locale, { timeZoneName: 'shortOffset' })
+    const retry = copy('marketRetry', { time, refresh: copy('retryRates') })
+    assert.equal(rateNotice.querySelector('[role=status]').textContent, copy('ratesFailed') + ' ' + retry)
+    rateSummary.click()
+    assert.equal(rateNotice.open, false)
+    assert.equal(warning().open, true)
     assert.ok(warning().textContent.includes(translate(language, 'volumeCoverage', { found: 2, eligible: 3 })))
   }
   select.value = 'en'
@@ -932,7 +953,8 @@ test('saving a partial wallet keeps the scope of the whole scan through a search
   const click = label => [...document.querySelectorAll('button')].find(button => button.textContent.trim() === label).click()
   function save(language) {
     lines.length = 0
-    click(translate(language, 'saveCard'))
+    assert.equal(document.querySelector('.actions .download').getAttribute('aria-label'), translate(language, 'saveCard'))
+    click('PNG')
     return lines.join(' ')
   }
   await settle()
@@ -959,7 +981,7 @@ test('saving a partial wallet keeps the scope of the whole scan through a search
   click(translate('ko', 'refresh'))
   await settle()
   const lastResult = save('ko')
-  assert.match(lastResult, /마지막으로 확인한 결과/)
+  assert.ok(lastResult.includes(document.querySelector('.result [role=status] p').textContent.trim()))
   assert.ok(lastResult.includes(translate('ko', 'cardPriceFailures', { failed: 1, checked: 3 })))
   click(translate('ko', 'refresh'))
   await settle()
@@ -968,7 +990,7 @@ test('saving a partial wallet keeps the scope of the whole scan through a search
   assert.ok(!recovered.includes(translate('ko', 'limited')))
   assert.ok(!recovered.includes(translate('ko', 'token2022')))
   assert.ok(recovered.includes('39.88'))
-  assert.equal(document.querySelector('.result div.coverage'), null)
+  assert.equal(document.querySelector('.result details.coverage'), null)
   assert.equal(document.querySelector('input[type=radio]:checked').value, '0.25')
   assert.equal(checks, 3)
 })
@@ -1025,7 +1047,7 @@ test('one coin ID supplies one exchange estimate from the wallet API through the
   assert.deepEqual([...document.querySelector('.estimate-methods tbody tr').cells].map(cell => cell.textContent),
     ['Exchange volume model', '2', '$19.94'])
   assert.equal(volumeCells(document).at(-1)[1], '$400.00')
-  const save = [...document.querySelectorAll('button')].find(el => el.textContent === 'Save result as PNG')
+  const save = [...document.querySelectorAll('button')].find(el => el.textContent === 'PNG')
   save.click()
   assert.ok(card.includes('$19.94'))
   assert.ok(card.includes('Exchange volume model · $19.94'))
@@ -1065,7 +1087,8 @@ test('the page and card show only the methods counted at the selected size and c
   const button = label => [...document.querySelectorAll('button')].find(el => el.textContent.trim() === label)
   function save(language) {
     lines.length = 0
-    button(translate(language, 'saveCard')).click()
+    assert.equal(button('PNG').getAttribute('aria-label'), translate(language, 'saveCard'))
+    button('PNG').click()
     return lines.join(' ')
   }
   const rows = () => [...document.querySelectorAll('.estimate-methods tbody tr')].map(tr =>
@@ -1076,6 +1099,9 @@ test('the page and card show only the methods counted at the selected size and c
   details.querySelector('summary').click()
   assert.equal(details.open, true)
   assert.equal(details.querySelector('caption').textContent, 'Estimate with exchanges · $229.61')
+  assert.equal(document.querySelector('.headline .exchange dt').textContent, translate('en', 'saleNowWithExchanges'))
+  assert.equal(document.querySelector('.headline .exchange dd').textContent, '$229.61')
+  assert.equal(document.querySelector('.headline .solana'), null)
   assert.equal(document.querySelector('.fig.solana dd').textContent.trim(), '$169.85')
   const [language, currency] = document.querySelectorAll('.settings select')
   for (const [code, { locale }] of Object.entries(languages)) {
@@ -1454,6 +1480,8 @@ test('the wallet difference ranks all included holdings and opens the exact cont
   await settle()
   assert.equal(document.querySelector('.gap-breakdown'), null)
   assert.equal(document.querySelector('.fig.sale dd').textContent.trim(), '€20.00')
+  assert.match(document.querySelector('.sale-gap').textContent, /€0 \(0%\)/)
+  assert.equal(document.querySelector('.gap-bar > span').style.width, '0%')
 })
 
 test('a refreshed mint supply brings a whole token into the full-sale total and explains omissions on the card', async t => {
@@ -1506,14 +1534,17 @@ test('a refreshed mint supply brings a whole token into the full-sale total and 
   const result = () => document.querySelector('.result').textContent
   function card() {
     lines.length = 0
-    click('Save result as PNG')
+    click('PNG')
     return lines.join(' ')
   }
   await settle()
   const skipped = translate('en', 'supplyOne', { count: 1 })
   const unknown = translate('en', 'supplyUnavailable', { count: 1 })
-  for (const text of [result(), card()]) {
-    for (const note of [skipped, unknown, translate('en', 'limited'), translate('en', 'emptyAfterSupply')]) {
+  assert.equal(document.querySelector('details.coverage summary strong').textContent, translate('en', 'unverifiedSupply'))
+  const savedCard = card()
+  assert.ok(savedCard.includes(translate('en', 'limited')))
+  for (const text of [result(), savedCard]) {
+    for (const note of [skipped, unknown, translate('en', 'emptyAfterSupply')]) {
       assert.ok(text.includes(note), note)
     }
   }
@@ -1522,6 +1553,7 @@ test('a refreshed mint supply brings a whole token into the full-sale total and 
   click('Refresh')
   await settle()
   assert.equal(document.querySelector('input[type=radio]:checked').value, '0.25')
+  assert.equal(document.querySelector('details.coverage'), null)
   assert.equal(document.querySelector('.empty').textContent, translate('en', 'noneAtSize'))
   document.querySelector('input[type=radio][value="1"]').click()
   await settle()
@@ -1554,7 +1586,7 @@ test('a supply check limit has its own count in the selected language on screen 
   t.after(() => app.unmount())
   await new Promise(resolve => setImmediate(resolve))
   const coverage = document.querySelector('.coverage').textContent
-  const button = [...document.querySelectorAll('button')].find(el => el.textContent === translate('ko', 'saveCard'))
+  const button = [...document.querySelectorAll('button')].find(el => el.textContent === 'PNG')
   button.click()
   for (const [key, count] of [['supplyOne', 98], ['supplyUnavailable', 2], ['supplyOverLimit', 3]]) {
     const note = translate('ko', key, { count })
@@ -1592,9 +1624,10 @@ test('the native SOL fee balance follows the wallet check on screen and on the s
   const button = label => [...document.querySelectorAll('button')].find(el => el.textContent.trim() === label)
   const estimate = () => document.querySelector('.fig.sale dd').textContent.trim()
   function checkNote(expected, language = 'en') {
+    assert.equal(button('PNG').getAttribute('aria-label'), translate(language, 'saveCard'))
     assert.equal(document.querySelector('.native-fee-note').textContent, expected)
     lines.length = 0
-    button(translate(language, 'saveCard')).click()
+    button('PNG').click()
     assert.ok(lines.join(' ').includes(expected))
   }
   await settle()
@@ -1611,7 +1644,8 @@ test('the native SOL fee balance follows the wallet check on screen and on the s
   nativeLamports = null
   button('Refresh').click()
   await settle()
-  assert.match(document.querySelector('.coverage').textContent, /could not check native SOL/)
+  assert.equal(document.querySelector('details.coverage summary strong').textContent, translate('en', 'incompleteBalances'))
+  assert.ok(document.querySelector('.coverage').textContent.includes(translate('en', 'missingBalanceSources', { sources: 'native SOL', refresh: 'Refresh' })))
   checkNote(translate('en', 'nativeFeesUnknown'))
   assert.equal(estimate(), '€39.88')
 
@@ -1621,6 +1655,7 @@ test('the native SOL fee balance follows the wallet check on screen and on the s
   button('Refresh').click()
   await settle()
   checkNote(translate('en', 'nativeFeesPositive', { amount: '0.000000001' }))
+  assert.equal(document.querySelector('details.coverage'), null)
   assert.ok(document.querySelector('button.row').textContent.includes('1.000000001'))
   refreshFails = true
   language.value = 'ko'
@@ -1638,8 +1673,57 @@ test('the native SOL fee balance follows the wallet check on screen and on the s
   await settle()
   assert.equal(document.querySelector('.native-fee-note'), null)
   lines.length = 0
-  button(translate('ko', 'saveCard')).click()
+  button('PNG').click()
   assert.ok(!lines.join(' ').includes(translate('ko', 'nativeFeesZero')))
+})
+
+test('the result starts with two amounts, their difference and the four sale sizes', async t => {
+  setupDom(t, '?practice=1')
+  globalThis.$fetch = assert.fail
+  const app = await mountPage()
+  t.after(() => app.unmount())
+  const { nextTick } = require('vue')
+  const result = document.querySelector('.result')
+  const [heading, summary, picker, comparison] = result.children
+  assert.equal(heading.tagName, 'H1')
+  assert.equal(summary.className, 'sale-summary')
+  assert.equal(picker.tagName, 'FIELDSET')
+  assert.equal(comparison.tagName, 'DETAILS')
+  assert.equal(comparison.open, false)
+  assert.deepEqual([...summary.children].map(el => el.className), ['headline', 'sale-gap', 'gap-bar'])
+  assert.deepEqual([...summary.querySelectorAll('dt')].map(el => el.textContent),
+    ['Wallet value of included tokens', 'What you could get now'])
+
+  const radios = [...picker.querySelectorAll('input[type=radio]')]
+  const expected = [
+    ['25%', '$25.00', '$19.94', '$5.06 (20.2%)'],
+    ['50%', '$50.00', '$33.23', '$16.77 (33.5%)'],
+    ['75%', '$75.00', '$42.73', '$32.27 (43%)'],
+    ['100%', '$100.00', '$49.85', '$50.15 (50.2%)'],
+  ]
+  assert.equal(radios.length, expected.length)
+  for (const [i, [share, listed, estimate, gap]] of expected.entries()) {
+    const radio = radios[i]
+    radio.click()
+    await nextTick()
+    assert.ok(radio.checked)
+    assert.equal(radio.getAttribute('aria-label'), share)
+    assert.deepEqual([...summary.querySelectorAll('dd')].map(el => el.textContent), [listed, estimate])
+    assert.ok(summary.querySelector('.sale-gap').textContent.includes(gap))
+    const fractionShown = parseFloat(summary.querySelector('.gap-bar > span').style.width) / 100
+    assert.equal((Number(listed.slice(1)) * fractionShown).toFixed(2), gap.split(' ')[0].slice(1))
+    assert.equal(comparison.open, false)
+    const [valueId, shareId] = radio.getAttribute('aria-describedby').split(' ')
+    assert.equal(document.getElementById(valueId).textContent.trim(), estimate)
+    assert.equal(document.getElementById(shareId).querySelector('.sr').textContent,
+      comparison.querySelector('th[scope=col]:last-child').textContent)
+  }
+
+  comparison.querySelector('summary').click()
+  comparison.querySelector('tbody label').click()
+  await nextTick()
+  assert.ok(comparison.open && radios[0].checked)
+  assert.equal(summary.querySelector('.sale dd').textContent, '$19.94')
 })
 
 test('a first visitor can explore practice without an API, return to live data and open practice from home', async t => {
@@ -1671,13 +1755,13 @@ test('a first visitor can explore practice without an API, return to live data a
 
   assert.equal(document.activeElement, heading())
   assert.equal(heading().textContent, 'Practice wallet')
-  assert.match(document.querySelector('.who').textContent, /balances and prices are made up/)
+  assert.equal(document.querySelector('.who > span').textContent, 'Sample data in USD')
   assert.equal(estimate(), '$19.94')
   assert.match(document.querySelector('.native-fee-note').textContent, /This wallet holds 0 native SOL\./)
   assert.equal(document.querySelector('.gap-breakdown tbody button').textContent, 'SAMPLE')
   assert.deepEqual([...document.querySelectorAll('.gap-breakdown td')].map(cell => cell.textContent), ['$5.06', '100%'])
   assert.equal(button('Refresh'), undefined)
-  assert.equal(button('Copy link with full address'), undefined)
+  assert.equal(button('Copy link'), undefined)
   assert.equal(document.querySelector('footer'), null)
   for (const row of document.querySelectorAll('button.row')) row.click()
   await settle()
@@ -1704,12 +1788,12 @@ test('a first visitor can explore practice without an API, return to live data a
     assert.equal(location.search, size === '1' ? '?practice=1' : '?practice=1&sell=' + Number(size) * 100)
   }
   assert.deepEqual(calls, [])
-  button('Save result as PNG').click()
+  button('PNG').click()
   await settle()
   assert.deepEqual(downloads, ['ExitCheck.png'])
   const card = cardLines.join(' ')
   assert.ok(card.includes(document.querySelector('.native-fee-note').textContent))
-  for (const label of ['Practice wallet', 'balances and prices are made up', '25%', 'USD', '$19.94']) assert.ok(card.includes(label))
+  for (const label of ['Practice wallet', 'Sample data in USD', '25%', 'USD', '$19.94']) assert.ok(card.includes(label))
   assert.doesNotMatch(card, /checked at|oldest price|Invalid Date|undefined/i)
   const { languages, translate } = await import('../../utils/messages.js')
   const languageSelector = document.querySelector('.settings select')
@@ -1731,30 +1815,36 @@ test('a first visitor can explore practice without an API, return to live data a
   assert.equal(localStorage.getItem('exitcheck:currency'), 'eur')
   assert.equal(localStorage.getItem('exitcheck:recent-wallets'), JSON.stringify([address]))
 
-  button('Check another wallet').click()
+  button('Another wallet').click()
   await settle()
   assert.equal(document.activeElement.id, 'wallet-address')
   assert.equal(document.querySelectorAll('select')[1].value, 'eur')
   button('1111…1111').click()
   await settle()
   assert.equal(heading().textContent, 'Wallet estimate')
-  assert.ok(button('Refresh') && button('Copy link with full address'))
+  assert.ok(button('Refresh') && button('Copy link'))
   assert.equal(location.search, '?w=' + address)
-  button('Check another wallet').click()
+  button('Another wallet').click()
   await settle()
-  const sampleButton = [...document.querySelectorAll('.samples button')].find(el => el.textContent.includes('Wallet A'))
+  const { shortAddress } = await import('../../utils/recent-wallets.js')
   assert.deepEqual(calls, ['/api/rates', '/api/wallet/' + address])
-  sampleButton.click()
-  await settle()
-  assert.match(document.querySelector('#check-error').textContent, /could not read this wallet/)
-  assert.equal(calls.length, 3)
-  assert.match(calls[2], /^\/api\/wallet\//)
+  for (const letter of ['A', 'B', 'C']) {
+    const sampleButton = document.querySelector(`button[aria-label^="Wallet ${letter} "]`)
+    const shown = sampleButton.querySelector('code').textContent
+    sampleButton.click()
+    await settle()
+    const requested = new URLSearchParams(location.search).get('w')
+    assert.equal(shortAddress(requested), shown)
+    assert.equal(calls.at(-1), '/api/wallet/' + requested)
+    assert.match(document.querySelector('#check-error').textContent, /could not read this wallet/)
+  }
+  assert.equal(calls.length, 5)
   button('Try a practice wallet').click()
   await settle()
   assert.equal(estimate(), '$49.85')
   assert.equal(location.search, '?practice=1')
   assert.equal(document.querySelector('#check-error'), null)
-  assert.equal(calls.length, 3)
+  assert.equal(calls.length, 5)
   assert.equal(localStorage.getItem('exitcheck:recent-wallets'), JSON.stringify([address]))
 })
 
@@ -1829,8 +1919,22 @@ test('practice shows both pool scenarios for the same quantity as the sale size 
   const settle = () => new Promise(resolve => setImmediate(resolve))
   for (const row of document.querySelectorAll('button.row')) row.click()
   await settle()
-  assert.equal(document.querySelector('.nomarket .split-sales table'), null)
-  assert.match(document.querySelector('.nomarket .split-sales').textContent, /need a token price and a reported pool balance/)
+  const splitPanel = () => document.querySelector('.detail .split-sales table').closest('details')
+  const missing = document.querySelector('.nomarket details.split-sales')
+  assert.ok(splitPanel() && missing, 'each token has its own split-sale disclosure')
+  assert.equal(splitPanel().open, false)
+  assert.equal(missing.open, false)
+  async function togglePanel(panel) {
+    const toggled = new Promise(resolve => panel.addEventListener('toggle', resolve, { once: true }))
+    panel.querySelector('summary').click()
+    await toggled
+  }
+  await togglePanel(splitPanel())
+  assert.equal(splitPanel().open, true)
+  assert.equal(missing.open, false)
+  await togglePanel(missing)
+  assert.equal(missing.querySelector('table'), null)
+  assert.match(missing.textContent, /need a token price and a reported pool balance/)
   const headers = () => [...document.querySelectorAll('.split-sales th[scope="col"]')].map(th => th.textContent)
   assert.deepEqual(headers(), ['Sales', 'No pool recovery', 'Full pool recovery'])
   const caption = () => document.querySelector('.split-sales caption').textContent
@@ -1841,6 +1945,7 @@ test('practice shows both pool scenarios for the same quantity as the sale size 
   ])
   document.querySelector('input[type=radio][value="0.25"]').click()
   await settle()
+  assert.equal(splitPanel().open, true, 'keep the comparison open when a token moves to another group')
   assert.match(caption(), /25 SAMPLE/)
   assert.deepEqual(splitCells(), [
     ['All at once', '$19.94', '$19.94'], ['2 sales', '$19.94', '$22.16'],
@@ -1852,11 +1957,15 @@ test('practice shows both pool scenarios for the same quantity as the sale size 
     language.value = code
     language.dispatchEvent(new window.Event('change'))
     await settle()
+    assert.equal(splitPanel().querySelector('summary').textContent.trim(), translate(code, 'splitTitle'))
     assert.deepEqual(headers(), ['splitCount', 'splitNoRecovery', 'splitFullRecovery'].map(key => translate(code, key)))
     const usd = new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD' })
     assert.deepEqual(splitCells()[3].slice(1), [usd.format(19.94), usd.format(24.32)])
     assert.equal(document.querySelector('.fig.sale dd').textContent.trim(), usd.format(19.94))
   }
+  await togglePanel(splitPanel())
+  assert.equal(splitPanel().open, false)
+  assert.equal(missing.open, true)
   assert.deepEqual(calls, [])
 })
 
@@ -1900,7 +2009,7 @@ test('a non-transferable holding stays visible with its price and no sale action
   assert.match(detail.querySelector('.why').textContent, /cannot send it to a buyer/)
   assert.match(detail.querySelector('.facts').textContent, /\$1.00/)
   assert.equal(detail.querySelector('.exact-sale, .amount-quote, .pool-sale-limit, .split-sales, .trading-volume, a[href*="jup.ag"]'), null)
-  button('Save result as PNG').click()
+  button('PNG').click()
   assert.ok(card.join(' ').includes(empty))
   assert.match(card.join(' '), /outside both totals \(1\).*\$25.00/)
   assert.ok(!card.includes('Estimated sale value'))
@@ -1954,8 +2063,13 @@ test('finds hidden holdings and duplicate symbols without changing wallet totals
   await settle()
   assert.ok(field(), 'wallet result has a token search')
   assert.ok(!rows().some(row => row.textContent.includes('Hidden holding')))
+  assert.equal(document.querySelector('.paper .gsum span').textContent, 'Listed value · $101.20')
+  assert.equal(document.querySelector('.paper .gsum b').textContent, 'Estimated · $49.85')
   const initialRows = rows().map(row => row.textContent)
   const before = calls.slice()
+  await find('small')
+  assert.equal(document.querySelectorAll('.paper .row').length, 2)
+  assert.equal(document.querySelector('.gsum'), null)
   await find(' twin ')
   assert.deepEqual(matchingMints(), [small.mint, unpriced.mint])
   assert.match(document.querySelector('.token-search [role=status]').textContent, /2 of 5/)
@@ -1995,7 +2109,7 @@ test('finds hidden holdings and duplicate symbols without changing wallet totals
   assert.deepEqual(matchingMints(), [unpriced.mint])
   assert.match(document.querySelector('.token-search [role=status]').textContent, /1 of 4/)
   assert.deepEqual(calls.slice(before.length), ['/api/token/' + unpriced.mint, '/api/wallet/' + address])
-  button('Check another wallet').click()
+  button('Another wallet').click()
   await settle()
   button('Try a practice wallet').click()
   await settle()
@@ -2011,16 +2125,20 @@ test('finds hidden holdings and duplicate symbols without changing wallet totals
   assert.equal(calls.length, totalCalls)
 })
 
-test('a truncated wallet searches all 600 checked rows using the names shown in the selected language', async t => {
-  const address = '1'.repeat(32)
-  setupDom(t, '?w=' + address)
-  localStorage.setItem('exitcheck:language', 'ko')
+function smallHoldings() {
   const digits = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
-  const tokens = Array.from({ length: 600 }, (_, i) => ({
+  return Array.from({ length: 600 }, (_, i) => ({
     mint: '1'.repeat(30) + digits[10 + Math.floor(i / digits.length)] + digits[i % digits.length],
     symbol: 'SMALL', name: i === 599 ? 'Unknown token' : 'Small holding',
     amount: 2, decimals: 0, rawAmount: '2', hasMarket: false,
   }))
+}
+
+test('a truncated wallet searches all 600 checked rows using the names shown in the selected language', async t => {
+  const address = '1'.repeat(32)
+  setupDom(t, '?w=' + address)
+  localStorage.setItem('exitcheck:language', 'ko')
+  const tokens = smallHoldings()
   const calls = []
   globalThis.$fetch = async url => {
     calls.push(url)
@@ -2037,7 +2155,7 @@ test('a truncated wallet searches all 600 checked rows using the names shown in 
   assert.equal(document.querySelectorAll('.row').length, 3)
   const search = document.querySelector('input[type=search]')
   const status = document.querySelector('.token-search [role=status]')
-  assert.equal(search.labels[0].textContent, '이 지갑에서 토큰 찾기')
+  assert.equal(search.labels[0].textContent, '토큰 찾기')
   assert.ok(document.getElementById(search.getAttribute('aria-describedby')))
   for (const [query, count] of [['알 수 없는', 1], ['unknown', 0], ['small', 600]]) {
     search.value = query
@@ -2047,7 +2165,7 @@ test('a truncated wallet searches all 600 checked rows using the names shown in 
     assert.match(status.textContent, /600종/)
     assert.doesNotMatch(status.textContent, /625/)
     if (count === 1) assert.equal(document.querySelector('.row code').textContent, tokens[599].mint)
-    assert.match(document.querySelector('.coverage').textContent, /625/)
+    assert.equal(document.querySelector('.coverage summary strong').textContent, '토큰 625종 중 600종 조회')
   }
   assert.deepEqual(calls, ['/api/rates', '/api/wallet/' + address])
 })
@@ -2113,7 +2231,7 @@ test('token details, wallet totals and saved cards distinguish wallet checks fro
     assert.equal(document.getElementById('detail-' + pool.mint).querySelector('time').textContent,
       label('priceReceived', 2, language))
     lines.length = 0
-    button(translate(language, 'saveCard')).click()
+    button('PNG').click()
     assert.ok(lines.join(' ').includes(label('oldestPriceReceived', 2, language)))
     assert.ok(lines.join(' ').includes(label('checkedAt', 4, language)))
   }
@@ -2123,7 +2241,7 @@ test('token details, wallet totals and saved cards distinguish wallet checks fro
   button(translate(lastLanguage, 'refresh')).click()
   await settle()
   lines.length = 0
-  button(translate(lastLanguage, 'saveCard')).click()
+  button('PNG').click()
   assert.ok(lines.join(' ').includes(label('refreshFailedAt', 4, lastLanguage)))
   assert.ok(lines.join(' ').includes(label('oldestPriceReceived', 2, lastLanguage)))
 
@@ -2292,7 +2410,7 @@ test('token details label direct quotes, exchange estimates and older dollar-onl
   document.querySelector('input[type=radio][value="0.25"]').click()
   await settle()
   for (const suffix of ['2', '3', '4']) {
-    assert.match(why(suffix), /Pool data is missing for this smaller sale\. Choose 100% to see the quote/)
+    assert.match(why(suffix), /The combined pool value is missing for this smaller sale\. Choose 100% to see the quote/)
     assert.equal(detail(suffix).querySelector('.basis'), null)
   }
   assert.equal(document.querySelector('.fig.sale, .fig.solana, .fig.exchange'), null)
@@ -2456,6 +2574,7 @@ test('a reader can recover a saved currency after a failed rate lookup without c
   assert.ok(f.currency.querySelector('[value=krw]').disabled)
   document.querySelector('.row').click()
   await f.settle()
+  document.querySelector('.rate-notice summary').click()
   const retry = f.retry()
   assert.ok(retry, 'the failed rate message needs a retry button')
   retry.focus()
@@ -2483,10 +2602,15 @@ test('a failed rate retry keeps euros usable and a later partial reply enables w
   f.select('eur')
   await f.settle()
   assert.equal(f.total(), '€15.95')
+  const notice = document.querySelector('.rate-notice')
+  const summary = notice.querySelector('summary')
+  assert.equal(summary.textContent, 'Some rates are missing Details')
+  summary.click()
   f.retry().click()
   f.retries[0].reject(new Error('Busy'))
   await f.settle()
   assert.equal(f.total(), '€15.95')
+  assert.equal(notice.open, true)
   assert.match(document.querySelector('#currency-rate-status').textContent, /could not update the rates/)
   assert.equal(f.currency.querySelector('[value=eur]').disabled, false)
   assert.ok(f.currency.querySelector('[value=krw]').disabled)
@@ -2548,6 +2672,7 @@ test('the Korean rate retry button recovers won through the rate handler when a 
   const retry = document.querySelector('button[aria-describedby="currency-rate-status"]')
   const currency = document.querySelector('option[value=krw]').closest('select')
   const total = () => document.querySelector('.fig.sale dd').textContent.trim()
+  retry.closest('details').querySelector('summary').click()
   assert.equal(retry.textContent, translate('ko', 'retryRates'))
   assert.equal(total(), 'US$19.94')
   assert.ok(currency.querySelector('[value=krw]').disabled)
@@ -2590,6 +2715,425 @@ async function openComparisonWallet(t, replies) {
   return { panel, button, settle, amounts: () => [...panel().querySelectorAll('dd')].map(el => el.textContent) }
 }
 
+test('the wallet menu names its actions in each language and copies the selected sale', async t => {
+  const { languages, messages } = await import('../../utils/messages.js')
+  const { settle } = await openComparisonWallet(t, [comparisonSnapshot(1, [quoteToken])])
+  const menu = document.querySelector('.actions[role="group"]')
+  const controls = [...menu.querySelectorAll('button')]
+  const language = document.querySelector('.settings select')
+  const copied = []
+  t.mock.getter(globalThis, 'navigator', () => ({ clipboard: { writeText: text => copied.push(text) } }))
+  document.querySelector('input[type=radio][value="0.25"]').click()
+  for (const code of Object.keys(languages)) {
+    language.value = code
+    language.dispatchEvent(new window.Event('change'))
+    await settle()
+    const copy = messages[code]
+    assert.equal(menu.getAttribute('aria-label'), copy.walletActions)
+    assert.deepEqual(controls.map(b => b.textContent), ['PNG', 'CSV', copy.copyShort, copy.refresh, copy.another])
+    assert.deepEqual(controls.map(b => b.getAttribute('aria-label') || b.textContent),
+      [copy.saveCard, copy.saveCsv, copy.copy, copy.refresh, copy.another])
+    controls[2].click()
+    await settle()
+    assert.equal(copied.at(-1), 'https://example.test/?w=' + comparisonAddress + '&sell=25')
+  }
+  assert.equal(copied.length, Object.keys(languages).length)
+  controls[4].click()
+  await settle()
+  const home = document.querySelector('.hero')
+  assert.equal(home.querySelectorAll('.primary').length, 1)
+  assert.equal(home.querySelector('.primary').type, 'submit')
+  assert.ok([...home.querySelectorAll('button[type=button]')].every(b => b.classList.contains('link')))
+  assert.equal(document.activeElement, home.querySelector('#wallet-address'))
+})
+
+test('the home and result screens use the selected language throughout a wallet check', async t => {
+  const { languages, messages, translate } = await import('../../utils/messages.js')
+  const { formatMoney, formatPercent } = await import('../../utils/display.js')
+  const { makePracticeWallet } = await import('../../demo/practice-wallet.js')
+  const { tokens } = makePracticeWallet(require('../../demo/wallet.json'))
+  const largeAddress = '1'.repeat(31) + '3'
+  const largeHolding = { ...quoteToken, priceUsd: 3001.2345, paperUsd: 300123.45, quote: { receivedUsd: 149678.08 } }
+  const exchangeAddress = '1'.repeat(31) + '4'
+  const exchangeHolding = { ...quoteToken, globalVolume24hUsd: 1600 }
+  const wholeAddress = '1'.repeat(31) + '5'
+  const wholeHolding = { ...quoteToken, rawAmount: '3', decimals: 0, amount: 3, priceUsd: 10, paperUsd: 30 }
+  const groupedAddress = '1'.repeat(31) + '6'
+  const secondHolding = {
+    ...quoteToken, mint: '1'.repeat(31) + '7', reserveUsd: 50,
+    name: 'Sample token with a long name ending in Alpha', symbol: 'SAMPLEWITHALONGUNBROKENSYMBOLALPHA',
+  }
+  const missingPriceAddress = '1'.repeat(31) + '8'
+  const priceTokens = tokens.map(token => ({ ...token, priceRequestFailed: token.priceUsd === null }))
+  const flatAddress = '1'.repeat(31) + '9'
+  const noBuyersAddress = '1'.repeat(31) + 'A'
+  const currencyAddress = '1'.repeat(31) + 'B'
+  const currencyHolding = { ...quoteToken, priceUsd: 314159265, paperUsd: 31415926500, quote: { receivedUsd: 12566370600 } }
+  const mixedAddress = '1'.repeat(31) + 'C'
+  const cappedAddress = '1'.repeat(31) + 'E'
+  const partialBalanceAddress = '1'.repeat(31) + 'F'
+  const missingVolumeAddress = '1'.repeat(31) + 'G'
+  const unverifiedSupplyAddress = '1'.repeat(31) + 'H'
+  const fullSaleOnly = { ...quoteToken, mint: '1'.repeat(31) + 'D', symbol: 'FULL', reserveUsd: null, quote: { receivedUsd: 90 } }
+  const sampleRates = { usd: 1, gbp: 0.8, krw: 1400, eur: 0.9, brl: 5, vnd: 25000 }
+  setupDom(t, '')
+  globalThis.$fetch = async url => {
+    if (url === '/api/rates') throw new Error('Offline')
+    if (url === '/api/rates?retry=1') return { rates: sampleRates }
+    if ([...tokens, secondHolding].some(token => url === '/api/token/' + token.mint)) return { safety: {}, poolsAvailable: true, pools: [] }
+    if (url === '/api/wallet/' + largeAddress) return comparisonSnapshot(1, [largeHolding], { address: largeAddress })
+    if (url === '/api/wallet/' + exchangeAddress) return comparisonSnapshot(1, [exchangeHolding], { address: exchangeAddress })
+    if (url === '/api/wallet/' + wholeAddress) return comparisonSnapshot(1, [wholeHolding], { address: wholeAddress })
+    if (url === '/api/wallet/' + groupedAddress) return comparisonSnapshot(1, [quoteToken, secondHolding], { address: groupedAddress })
+    if (url === '/api/wallet/' + missingPriceAddress) return comparisonSnapshot(1, priceTokens, { address: missingPriceAddress, partial: true })
+    if (url === '/api/wallet/' + partialBalanceAddress) return comparisonSnapshot(1, [quoteToken],
+      { address: partialBalanceAddress, balancesPartial: true, missingBalanceSources: ['token2022'] })
+    if (url === '/api/wallet/' + missingVolumeAddress) return comparisonSnapshot(1, [{ ...quoteToken, cgId: 'sample', globalVolume24hUsd: null }],
+      { address: missingVolumeAddress, volumePartial: true, volumeCoverage: { found: 0, eligible: 1 } })
+    if (url === '/api/wallet/' + unverifiedSupplyAddress) return comparisonSnapshot(1, [quoteToken],
+      { address: unverifiedSupplyAddress, singleUnitOmissions: { unavailable: 2, overLimit: 3 } })
+    if (url === '/api/wallet/' + flatAddress) return comparisonSnapshot(1, [{ ...quoteToken, quote: { receivedUsd: 100 } }], { address: flatAddress })
+    if (url === '/api/wallet/' + noBuyersAddress) return comparisonSnapshot(1, [{ ...quoteToken, reserveUsd: 0 }], { address: noBuyersAddress })
+    if (url === '/api/wallet/' + currencyAddress) return comparisonSnapshot(1, [currencyHolding], { address: currencyAddress })
+    if (url === '/api/wallet/' + mixedAddress) return comparisonSnapshot(1, [...tokens, fullSaleOnly], { address: mixedAddress })
+    if (url === '/api/wallet/' + cappedAddress) return comparisonSnapshot(1, [quoteToken, ...smallHoldings().slice(1)],
+      { address: cappedAddress, holdingsCount: 625, truncated: true })
+    assert.equal(url, '/api/wallet/' + comparisonAddress)
+    return comparisonSnapshot(1, tokens, { truncated: true, holdingsCount: tokens.length + 1 })
+  }
+  const app = await mountPage()
+  t.after(() => app.unmount())
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  const el = selector => document.querySelector(selector)
+  const text = selector => el(selector).textContent.trim()
+  async function checkWallet(address) {
+    const input = el('#wallet-address')
+    input.value = address
+    input.dispatchEvent(new window.Event('input'))
+    el('.hero .primary').click()
+    await settle()
+  }
+  const screens = {}
+  const output = process.env.EXITCHECK_LAYOUT_SCREENS
+  function capture(code, view) {
+    if (!output) return
+    // outerHTML omits the current control values. Keep them in the browser fixture.
+    const page = el('.page').cloneNode(true)
+    for (const option of document.querySelectorAll('.settings option:checked')) {
+      page.querySelector('option[value="' + option.value + '"]').defaultSelected = true
+    }
+    const radio = el('.size-options input:checked')
+    if (radio) page.querySelector('.size-options input[value="' + radio.value + '"]').defaultChecked = true
+    const search = el('#token-search')
+    if (search?.value) page.querySelector('#token-search').defaultValue = search.value
+    screens[code] ??= {}
+    screens[code][view] = page.outerHTML
+  }
+  for (const code of Object.keys(languages)) {
+    const copy = messages[code]
+    const select = el('.settings select')
+    select.value = code
+    select.dispatchEvent(new window.Event('change'))
+    await settle()
+    assert.equal(text('.hero h1'), copy.hero)
+    assert.equal(text('.hero .lede'), copy.intro)
+    assert.equal(text('label[for="wallet-address"]'), copy.addressLabel)
+    assert.equal(el('#wallet-address').placeholder, copy.placeholder)
+    assert.equal(text('.hero .primary'), copy.check)
+    const publicWallets = el('.hero [aria-labelledby="public-wallets"]')
+    assert.equal(publicWallets.getAttribute('role'), 'group')
+    assert.equal(text('#public-wallets'), copy.samples)
+    const choices = [...publicWallets.querySelectorAll('button')]
+    assert.equal(choices.length, 3)
+    for (const [index, letter] of ['A', 'B', 'C'].entries()) {
+      const choice = choices[index]
+      const address = choice.querySelector('code').textContent
+      assert.equal(choice.textContent.trim(), letter + ' ' + address)
+      assert.equal(choice.getAttribute('aria-label'), translate(code, 'sample', { letter }) + ' ' + address)
+    }
+    assert.equal(text('[aria-describedby="practice-data"]'), copy.openPractice)
+    assert.equal(text('#practice-data'), copy.practiceData)
+    assert.equal(text('.rate-notice summary'), copy.ratesUsdOnly + ' ' + copy.noticeDetails)
+    assert.equal(text('#currency-rate-status'), copy.ratesFailed)
+    capture(code, 'home')
+
+    el('[aria-describedby="practice-data"]').click()
+    await settle()
+    el('.size-options input[value="0.25"]').click()
+    await settle()
+    assert.equal(text('.result h1'), copy.practiceWallet)
+    assert.equal(text('.who > span'), copy.practiceData)
+    assert.equal(text('.fig.sale dd'), formatMoney(19.94, 'usd', { usd: 1 }, false, code))
+    const sizeTable = el('.size-comparison table')
+    assert.equal(text('#size-help p'), copy.sizeHelp)
+    assert.equal(sizeTable.querySelector('thead th:last-child').textContent, copy.shareOfListed)
+    const shareCells = [...sizeTable.tBodies[0].rows].map(row => row.cells[2])
+    assert.deepEqual(shareCells.map(cell => cell.firstChild.textContent.trim()),
+      [0.798, 0.665, 0.57, 0.499].map(value => formatPercent(value, code)))
+    assert.ok(shareCells.every(cell => cell.querySelector('.sr').textContent === copy.shareOfListed))
+    capture(code, 'practiceQuarter')
+    el('.actions button:last-child').click()
+    await settle()
+
+    const connection = Promise.withResolvers()
+    window.phantom = { solana: { isPhantom: true, connect: () => connection.promise } }
+    const phantom = el('[aria-describedby="phantom-access"]')
+    assert.equal(phantom.textContent, copy.phantom)
+    assert.equal(text('#phantom-access'), copy.readOnly)
+    phantom.click()
+    await settle()
+    assert.ok(phantom.disabled)
+    assert.equal(phantom.textContent, copy.connecting)
+    capture(code, 'phantomPending')
+    connection.resolve({ publicKey: comparisonAddress })
+    await settle()
+    assert.equal(new URLSearchParams(location.search).get('w'), comparisonAddress)
+    assert.equal(text('.result h1'), copy.result)
+    assert.equal(text('.coverage summary'), translate(code, 'scanCount', { checked: 2, total: 3 }) + ' ' + copy.noticeDetails)
+    assert.equal(text('.fig.sale dt'), copy.saleNow)
+    assert.equal(text('.paper h2'), copy.gradePaper + ' 1')
+    assert.equal(el('.paper .gblurb'), null)
+    assert.equal(text('.nomarket h2'), copy.gradeMissing + ' 1')
+    assert.equal(text('.nomarket .gblurb'), copy.missingBody)
+    assert.equal(text('.sale-sizes legend'), copy.portion)
+    assert.equal(el('#size-coverage'), null)
+    assert.equal(el('.size-comparison tbody small'), null)
+    assert.equal(text('#size-help p:last-child'), translate(code, 'coverage', { included: 1, checked: 2 }))
+    const percent = value => formatPercent(value, code)
+    assert.deepEqual([...document.querySelectorAll('.size-options label')].map(label => label.textContent.trim()),
+      [0.25, 0.5, 0.75, 1].map(percent))
+    el('.paper .row').click()
+    await settle()
+    assert.equal(text('.split-sales summary'), copy.splitTitle)
+    assert.equal(el('details.split-sales').open, false)
+    capture(code, 'splitFull')
+    el('.paper .row').click()
+    await settle()
+    const money = new Intl.NumberFormat(languages[code].locale, { style: 'currency', currency: 'USD' })
+    const sales = [
+      { view: 'full', share: 1, proceeds: 49.85, gap: 50.15, gapRatio: 0.502 },
+      { view: 'quarter', share: 0.25, proceeds: 19.94, gap: 5.06, gapRatio: 0.202 },
+      { view: 'half', share: 0.5, proceeds: 33.23, gap: 16.77, gapRatio: 0.335 },
+      { view: 'threeQuarters', share: 0.75, proceeds: 42.73, gap: 32.27, gapRatio: 0.43 },
+    ]
+    for (const { view, share, proceeds, gap, gapRatio } of sales) {
+      el('.size-options input[value="' + share + '"]').click()
+      await settle()
+      const label = share === 1 ? copy.listedFull : translate(code, 'listedPart', { share: percent(share) })
+      assert.equal(text('.fig.listed dt'), label)
+      assert.equal(text('.fig.listed dd'), money.format(share * 100))
+      assert.equal(text('.fig.sale dd'), money.format(proceeds))
+      assert.equal(text('.sale-gap'), translate(code, 'difference', {
+        amount: money.format(gap), percent: percent(gapRatio),
+      }))
+      capture(code, view)
+    }
+    const search = el('#token-search')
+    assert.equal(text('label[for="token-search"]'), copy.findToken)
+    assert.equal(document.getElementById(search.getAttribute('aria-describedby')).textContent, copy.tokenSearchHelp)
+    search.value = 'no-such-token'
+    search.dispatchEvent(new window.Event('input'))
+    await settle()
+    assert.equal(text('.token-search [role="status"]'), translate(code, 'noTokenMatches', { total: tokens.length }))
+    assert.equal(document.querySelectorAll('.row').length, 0)
+    assert.equal(text('.fig.sale dd'), money.format(42.73))
+    capture(code, 'searchEmpty')
+    el('.token-search button').click()
+    await settle()
+    assert.equal(document.activeElement, search)
+    assert.equal(text('.token-search [role="status"]'), '')
+    assert.equal(document.querySelectorAll('.row').length, tokens.length)
+    el('.nomarket .row').click()
+    await settle()
+    assert.equal(text('.nomarket .why'), copy.reasonPrice)
+    el('.actions button:last-child').click()
+    await settle()
+
+    await checkWallet(groupedAddress)
+    assert.equal(text('.paper h2 .count'), '2')
+    assert.equal(text('.paper .gsum span'), copy.listed + ' · ' + money.format(200))
+    assert.equal(text('.paper .gsum b'), copy.estimated + ' · ' + money.format(69.79))
+    const longRow = document.getElementById('token-' + secondHolding.mint)
+    assert.equal(longRow.getAttribute('aria-expanded'), 'false')
+    longRow.click()
+    await settle()
+    assert.equal(longRow.getAttribute('aria-expanded'), 'true')
+    assert.ok(document.getElementById(longRow.getAttribute('aria-controls')))
+    assert.equal(longRow.querySelector('.nm b').textContent, secondHolding.symbol)
+    assert.equal(longRow.querySelector('.nm small').textContent, '100 · ' + secondHolding.name)
+    assert.equal(text('.fig.sale dd'), money.format(69.79))
+    capture(code, 'expandedToken')
+    longRow.click()
+    await settle()
+    assert.equal(longRow.getAttribute('aria-expanded'), 'false')
+    capture(code, 'groupedFull')
+    el('.size-options input[value="0.25"]').click()
+    await settle()
+    for (const [grade, proceeds] of [['hard', 19.94], ['paper', 12.46]]) {
+      const group = el('.group.' + grade)
+      assert.equal(group.querySelector('.count').textContent, '1')
+      assert.ok(!group.querySelector('.gsum'), 'A single holding only needs amounts on its own row')
+      assert.equal(group.querySelector('.row .shown').textContent, copy.listed + ' · ' + money.format(25))
+      assert.equal(group.querySelector('.row .get').textContent, copy.estimated + ' · ' + money.format(proceeds))
+    }
+    el('.actions button:last-child').click()
+    await settle()
+
+    await checkWallet(largeAddress)
+    assert.equal(text('.fig.listed dd'), money.format(300123.45))
+    assert.equal(text('.fig.sale dd'), money.format(149678.08))
+    assert.equal(text('.sale-gap'), translate(code, 'difference', {
+      amount: money.format(150445.37), percent: percent(150445.37 / 300123.45),
+    }))
+    capture(code, 'largeFull')
+    el('.actions button:last-child').click()
+    await settle()
+
+    for (const [address, gap, view] of [[flatAddress, 0, 'noGap'], [noBuyersAddress, 100, 'fullGap']]) {
+      await checkWallet(address)
+      assert.equal(text('.sale-gap'), translate(code, 'difference', {
+        amount: formatMoney(gap, 'usd', { usd: 1 }, false, code), percent: percent(gap / 100),
+      }))
+      assert.equal(el('.gap-bar > span').style.width, gap + '%')
+      capture(code, view)
+      el('.actions button:last-child').click()
+      await settle()
+    }
+
+    await checkWallet(exchangeAddress)
+    assert.equal(text('.fig.exchange dt'), copy.saleNowWithExchanges)
+    assert.equal(text('.fig.exchange dd'), money.format(79.76))
+    assert.equal(text('.market-scope dt'), copy.solanaOnly)
+    assert.equal(text('.market-scope dd'), money.format(49.85))
+    capture(code, 'withExchanges')
+    el('.actions button:last-child').click()
+    await settle()
+
+    await checkWallet(missingPriceAddress)
+    el('.size-options input[value="0.25"]').click()
+    await settle()
+    assert.equal(text('.coverage summary'), copy.missingPrices + ' ' + copy.noticeDetails)
+    assert.equal(text('.coverage p'), copy.partialPrices)
+    assert.equal(text('.fig.sale dd'), money.format(19.94))
+    capture(code, 'missingPrices')
+    el('.actions button:last-child').click()
+    await settle()
+
+    await checkWallet(partialBalanceAddress)
+    el('.size-options input[value="0.25"]').click()
+    await settle()
+    assert.equal(text('.coverage summary'), copy.incompleteBalances + ' ' + copy.noticeDetails)
+    assert.equal(text('.coverage p'), translate(code, 'missingBalanceSources', { sources: copy.token2022, refresh: copy.refresh }))
+    assert.equal(text('.fig.sale dd'), money.format(19.94))
+    capture(code, 'incompleteBalances')
+    el('.actions button:last-child').click()
+    await settle()
+
+    await checkWallet(missingVolumeAddress)
+    assert.equal(text('.coverage summary'), copy.missingVolume + ' ' + copy.noticeDetails)
+    assert.equal(text('.coverage p'), translate(code, 'volumeCoverage', { found: 0, eligible: 1 }))
+    assert.equal(text('.fig.sale dd'), money.format(49.85))
+    capture(code, 'missingVolume')
+    el('.actions button:last-child').click()
+    await settle()
+
+    await checkWallet(unverifiedSupplyAddress)
+    assert.equal(text('.coverage summary'), copy.unverifiedSupply + ' ' + copy.noticeDetails)
+    assert.deepEqual([...el('details.coverage').querySelectorAll('p')].map(note => note.textContent), [
+      translate(code, 'supplyUnavailable', { count: 2 }), translate(code, 'supplyOverLimit', { count: 3 }),
+    ])
+    assert.equal(text('.fig.sale dd'), money.format(49.85))
+    capture(code, 'unverifiedSupply')
+    el('.actions button:last-child').click()
+    await settle()
+
+    await checkWallet(wholeAddress)
+    el('.size-options input[value="0.25"]').click()
+    await settle()
+    const firstEstimate = document.getElementById('size-estimate-0.25')
+    assert.equal(firstEstimate.firstChild.textContent.trim(), copy.noEstimate)
+    assert.equal(firstEstimate.querySelector('small').textContent, translate(code, 'sizeIncluded', { included: 0 }))
+    assert.equal(el('.headline'), null)
+    assert.equal(el('.gap-bar'), null)
+    assert.equal(text('.empty'), copy.noneAtSize)
+    const roundedSales = [
+      { share: 0.5, listed: 10, proceeds: 9.06, view: 'roundedHalf' },
+      { share: 0.75, listed: 20, proceeds: 16.62, view: 'roundedThreeQuarters' },
+    ]
+    for (const { share, listed, proceeds, view } of roundedSales) {
+      el('.size-options input[value="' + share + '"]').click()
+      await settle()
+      const label = text('.fig.listed dt')
+      assert.ok(label.includes(percent(share)), code + ' rounded wallet value must name the selected percentage')
+      assert.equal(label, translate(code, 'listedRounded', { share: percent(share) }))
+      assert.equal(text('.fig.listed dd'), money.format(listed))
+      assert.equal(text('.fig.sale dd'), money.format(proceeds))
+      capture(code, view)
+    }
+    el('.size-options input[value="1"]').click()
+    await settle()
+    assert.equal(text('.fig.listed dt'), copy.listedFull)
+    assert.equal(text('.fig.listed dd'), money.format(30))
+    el('.actions button:last-child').click()
+    await settle()
+
+    await checkWallet(mixedAddress)
+    const comparison = el('.size-comparison')
+    const checkedLabel = translate(code, 'sizeCoverage', { checked: 3 })
+    assert.equal(el('.sale-sizes').getAttribute('aria-description'), checkedLabel)
+    assert.equal(comparison.textContent.split(checkedLabel).length - 1, 1)
+    assert.deepEqual([...comparison.querySelectorAll('tbody small')].map(note => note.textContent),
+      [1, 1, 1, 2].map(included => translate(code, 'sizeIncluded', { included })))
+    assert.equal(text('.fig.sale dd'), money.format(139.85))
+    capture(code, 'mixedCoverage')
+    comparison.querySelector('summary').click()
+    comparison.querySelector('tbody label').click()
+    await settle()
+    assert.ok(comparison.open && el('.size-options input[value="0.25"]').checked)
+    assert.equal(text('.fig.sale dd'), money.format(19.94))
+    assert.equal(text('#size-coverage'), checkedLabel)
+    el('.actions button:last-child').click()
+    await settle()
+  }
+  await checkWallet(cappedAddress)
+  el('.size-options input[value="0.25"]').click()
+  const select = el('.settings select')
+  for (const code of Object.keys(languages)) {
+    select.value = code
+    select.dispatchEvent(new window.Event('change'))
+    await settle()
+    assert.equal(text('.coverage summary strong'), translate(code, 'scanCount', { checked: 600, total: 625 }))
+    assert.equal(text('.coverage p'), messages[code].scanStopped)
+    assert.equal(text('.fig.sale dd'), formatMoney(19.94, 'usd', { usd: 1 }, false, code))
+    capture(code, 'scanLimit')
+  }
+  el('.actions button:last-child').click()
+  await settle()
+  await checkWallet(currencyAddress)
+  el('.rate-notice summary').click()
+  el('.rate-notice button').click()
+  await settle()
+  const [languageSelect, currencySelect] = document.querySelectorAll('.settings select')
+  for (const [code, currency] of Object.entries({ en: 'gbp', ko: 'krw', es: 'eur', pt: 'brl', vi: 'vnd' })) {
+    languageSelect.value = code
+    languageSelect.dispatchEvent(new window.Event('change'))
+    assert.equal(currencySelect.querySelector('option[value="' + currency + '"]').disabled, false)
+    currencySelect.value = currency
+    currencySelect.dispatchEvent(new window.Event('change'))
+    await settle()
+    const formatter = new Intl.NumberFormat(languages[code].locale, { style: 'currency', currency })
+    const listed = formatter.format(currencyHolding.paperUsd * sampleRates[currency])
+    const estimate = formatter.format(currencyHolding.quote.receivedUsd * sampleRates[currency])
+    const difference = formatter.format((currencyHolding.paperUsd - currencyHolding.quote.receivedUsd) * sampleRates[currency])
+    assert.equal(text('.fig.listed dd'), listed)
+    assert.equal(text('.fig.sale dd'), estimate)
+    assert.equal(text('.sale-gap'), translate(code, 'difference', { amount: difference, percent: formatPercent(0.6, code) }))
+    capture(code, 'localCurrency')
+  }
+  // Optional input for wallet-totals.html?screens. Only fixture data is written.
+  if (output) require('node:fs').writeFileSync(output, JSON.stringify(screens))
+})
+
 test('the refresh comparison follows the selected size, currency and language with a missing price', async t => {
   const other = { ...quoteToken, mint: '1'.repeat(31) + '3' }
   const previous = comparisonSnapshot(1, [quoteToken, other])
@@ -2612,7 +3156,7 @@ test('the refresh comparison follows the selected size, currency and language wi
   assert.deepEqual(amounts(), ['$19.94', '$33.23', '+$13.29'])
   assert.deepEqual([...panel().querySelectorAll('time')].map(el => el.dateTime), [previous.fetchedAt, latest.fetchedAt])
   assert.match(panel().textContent, /in both checks · 1/)
-  assert.match(panel().textContent, /only in the previous check · 1. Only in the latest check · 0/)
+  assert.match(panel().textContent, /1 only in the previous check, 0 only in the latest/)
   document.querySelector('input[type=radio][value="1"]').click()
   await settle()
   assert.deepEqual(amounts(), ['$49.85', '$66.47', '+$16.62'])
@@ -2642,26 +3186,26 @@ test('unmatched sales show no change amount and the next comparison uses the lat
   button('Refresh').click()
   await settle()
   assert.match(panel().textContent, /no token had an estimate in both checks/)
-  assert.match(panel().textContent, /previous check · 1. Only in the latest check · 1/)
+  assert.match(panel().textContent, /1 only in the previous check, 1 only in the latest/)
   assert.deepEqual(amounts(), [])
   button('Refresh').click()
   await settle()
   assert.deepEqual(amounts(), ['$49.85', '$0', '−$49.85'])
   assert.match(panel().textContent, /A balance check was incomplete/)
   assert.deepEqual([...panel().querySelectorAll('time')].map(el => el.dateTime), [partial.fetchedAt, latest.fetchedAt])
-  button('Check another wallet').click()
+  button('Another wallet').click()
   await settle()
   button('Try a practice wallet').click()
   await settle()
   assert.equal(panel(), null)
-  button('Check another wallet').click()
+  button('Another wallet').click()
   await settle()
   await submitWalletText(comparisonAddress)
   assert.ok(document.querySelector('.result'))
   assert.equal(panel(), null)
 })
 
-test('the Refresh button recovers the missing price at the local time shown under Limited data', async t => {
+test('Refresh recovers the missing price at the local time shown in the price notice', async t => {
   const address = '1'.repeat(32)
   setupDom(t, '?w=' + address + '&sell=25')
   const start = Date.parse('2026-01-01T10:00:00Z')
@@ -2713,6 +3257,7 @@ test('the Refresh button recovers the missing price at the local time shown unde
     language.dispatchEvent(new window.Event('change'))
     await settle()
     const time = new Date(start + 60000).toLocaleString(languages[code].locale, { timeZoneName: 'shortOffset' })
+    assert.equal(document.querySelector('details.coverage summary strong').textContent, translate(code, 'missingPrices'))
     assert.ok(warning().includes(translate(code, 'marketRetry', { time, refresh: translate(code, 'refresh') })))
   }
   t.mock.timers.tick(19999)
@@ -2741,7 +3286,7 @@ test('practice CSV downloads both tokens from a filtered page without a request'
   search.dispatchEvent(new window.Event('input'))
   await settle()
   assert.equal(document.querySelectorAll('.row').length, 1)
-  const save = [...document.querySelectorAll('.actions button')].find(b => b.textContent === 'Save token CSV (USD)')
+  const save = [...document.querySelectorAll('.actions button')].find(b => b.textContent === 'CSV')
   // A browser without object URLs should give feedback and leave the result usable.
   save.click()
   await settle()
@@ -2779,7 +3324,7 @@ test('live CSV keeps USD through currency changes and uses the last successful w
   currency.dispatchEvent(new window.Event('change'))
   await settle()
   assert.equal(document.querySelector('.fig.sale dd').textContent, '€15.95')
-  const save = () => button('Save token CSV (USD)').click()
+  const save = () => button('CSV').click()
   save()
   button('Refresh').click()
   await settle()
@@ -2797,6 +3342,6 @@ test('live CSV keeps USD through currency changes and uses the last successful w
   assert.equal(row[11], '2026-01-01T10:02:00.000Z')
   button('Refresh').click()
   await settle()
-  assert.equal(button('Save token CSV (USD)'), undefined)
+  assert.equal(button('CSV'), undefined)
   assert.deepEqual(replies, [])
 })

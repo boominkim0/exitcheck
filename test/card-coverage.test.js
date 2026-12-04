@@ -38,6 +38,61 @@ test('a valid price reply without a listing is outside the price failure count',
   assert.deepEqual(scan.notes, [translate('en', 'cardPriceFailures', { failed: 1, checked: 3 })])
 })
 
+test('the notice names missing prices only when price requests are the only failed check', () => {
+  assert.equal(walletCoverage({ partial: true }, 'en').noticeKey, 'missingPrices')
+  assert.equal(walletCoverage({ partial: true, singleUnitOmissions: { supplyOne: 1 } }, 'en').noticeKey, 'missingPrices')
+  for (const other of [{ volumePartial: true }, { truncated: true },
+    { singleUnitOmissions: { unavailable: 1 } }, { singleUnitOmissions: { overLimit: 1 } }]) {
+    assert.equal(walletCoverage({ partial: true, ...other }, 'en').noticeKey, 'limited')
+  }
+})
+
+test('missing volume data has its own title even when the response has no counts', () => {
+  const wallet = { volumePartial: true }
+  for (const volumeCoverage of [undefined, { found: 0, eligible: 1 }, { found: 2, eligible: 3 }]) {
+    const scan = walletCoverage({ ...wallet, volumeCoverage }, 'en')
+    assert.equal(scan.noticeKey, 'missingVolume')
+    assert.deepEqual(scan.notes, [volumeCoverage ? translate('en', 'volumeCoverage', volumeCoverage) : translate('en', 'partialVolume')])
+  }
+  for (const extra of [{ truncated: true }, { singleUnitOmissions: { unavailable: 1 } }, { singleUnitOmissions: { overLimit: 1 } }]) {
+    assert.equal(walletCoverage({ ...wallet, ...extra }, 'en').noticeKey, 'limited')
+  }
+})
+
+test('unverified token supplies share one title and keep each reason and count in the details', () => {
+  for (const [singleUnitOmissions, expectedNotes] of [
+    [{ unavailable: 2 }, [['supplyUnavailable', 2]]],
+    [{ overLimit: 3 }, [['supplyOverLimit', 3]]],
+    [{ supplyOne: 1, unavailable: 2, overLimit: 3 }, [['supplyOne', 1], ['supplyUnavailable', 2], ['supplyOverLimit', 3]]],
+  ]) {
+    const scan = walletCoverage({ singleUnitOmissions }, 'en')
+    assert.equal(scan.noticeKey, 'unverifiedSupply')
+    assert.equal(scan.limited, true)
+    assert.deepEqual(scan.notes, expectedNotes.map(([key, count]) => translate('en', key, { count })))
+  }
+})
+
+test('an incomplete balance check has its own title for unread sources, skipped accounts and older replies', () => {
+  const wallet = { balancesPartial: true }
+  for (const code of Object.keys(languages)) {
+    const t = (key, values) => translate(code, key, values)
+    for (const [extra, reason] of [
+      [{ missingBalanceSources: ['nativeSol'] }, t('missingBalanceSources', { sources: t('nativeSol'), refresh: t('refresh') })],
+      [{ skippedAccounts: true }, t('skippedAccounts')],
+      [{}, t('partialBalances')],
+    ]) {
+      const scan = walletCoverage({ ...wallet, ...extra }, code)
+      assert.equal(scan.noticeKey, 'incompleteBalances')
+      assert.equal(scan.limited, true)
+      assert.deepEqual(scan.notes, [reason])
+    }
+  }
+  for (const extra of [{ partial: true }, { volumePartial: true }, { truncated: true },
+    { singleUnitOmissions: { unavailable: 1 } }, { singleUnitOmissions: { overLimit: 1 } }]) {
+    assert.equal(walletCoverage({ ...wallet, ...extra }, 'en').noticeKey, 'limited')
+  }
+})
+
 test('older partial replies explain the limits without inventing missing counts', () => {
   for (const tokens of [[], [{}], [{ priceRequestFailed: true }, {}]]) {
     const wallet = { balancesPartial: true, partial: true, volumePartial: true, truncated: true, tokens }
@@ -47,12 +102,34 @@ test('older partial replies explain the limits without inventing missing counts'
   }
 })
 
+test('only a counted scan limit moves the token count from the details to the screen title', () => {
+  const wallet = { truncated: true, tokens: largeWallet.tokens, holdingsCount: 625 }
+  const counts = translate('en', 'truncated', { checked: 600, total: 625 })
+  const reason = translate('en', 'scanStopped')
+  const scan = walletCoverage(wallet, 'en')
+  assert.equal(scan.noticeKey, 'scanCount')
+  assert.deepEqual(scan.notes, [reason])
+  assert.deepEqual(walletCoverage(wallet, 'en', { forCard: true }).notes, [counts])
+  for (const extra of [{ partial: true }, { balancesPartial: true }, { volumePartial: true },
+    { singleUnitOmissions: { unavailable: 1 } }, { singleUnitOmissions: { overLimit: 1 } }]) {
+    const mixed = walletCoverage({ ...wallet, ...extra }, 'en')
+    assert.equal(mixed.noticeKey, 'limited')
+    assert.ok(mixed.notes.includes(counts))
+  }
+  for (const extra of [{ holdingsCount: undefined }, { holdingsCount: 599 }, { holdingsCount: 600 },
+    { holdingsCount: 625.5 }, { tokens: undefined }]) {
+    const unknown = walletCoverage({ ...wallet, ...extra }, 'en')
+    assert.equal(unknown.noticeKey, 'limited')
+    assert.deepEqual(unknown.notes, [reason])
+  }
+})
+
 test('a known supply of one is an exclusion and does not turn a complete scan into a warning', () => {
   assert.deepEqual(walletCoverage({ singleUnitOmissions: { supplyOne: 1 } }, 'en', { forCard: true }),
-    { notes: [translate('en', 'supplyOne', { count: 1 })], limited: false, hasSupplyOmissions: true })
+    { notes: [translate('en', 'supplyOne', { count: 1 })], limited: false, noticeKey: null, hasSupplyOmissions: true })
   for (const wallet of [null, { tokens: [] }, { tokens: [{ hasMarket: false, priceRequestFailed: false }] }]) {
     assert.deepEqual(walletCoverage(wallet, 'en', { forCard: true }),
-      { notes: [], limited: false, hasSupplyOmissions: false })
+      { notes: [], limited: false, noticeKey: null, hasSupplyOmissions: false })
   }
 })
 

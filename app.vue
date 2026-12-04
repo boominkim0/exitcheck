@@ -25,7 +25,7 @@ const SAMPLES = [
   { letter: 'C', address: 'E9LBfA9FkqXnNF86WqN4fQJmDNUEevJruvGUJ1tPDA8E' },
 ]
 const GRADES = [
-  ['paper', 'gradePaper', 'paperBody'], ['hard', 'gradeHard', 'hardBody'],
+  ['paper', 'gradePaper'], ['hard', 'gradeHard', 'hardBody'],
   ['exchange', 'gradeExchange', 'exchangeBody'], ['haircut', 'gradeHaircut', 'haircutBody'],
   ['cash', 'gradeCash', 'cashBody'], ['nomarket', 'gradeMissing', 'missingBody'],
 ]
@@ -52,7 +52,11 @@ const connecting = ref(false)
 const rateNote = ref('')
 const ratesLoading = ref(false)
 const rateRetryAt = ref(null)
-const rateRetryNote = computed(() => formatMarketRetry(rateRetryAt.value, language.value, 'retryRates'))
+const rateStatus = computed(() => {
+  if (ratesLoading.value) return t('ratesLoading')
+  const retry = formatMarketRetry(rateRetryAt.value, language.value, 'retryRates')
+  return [t(rateNote.value), retry].filter(Boolean).join(' ')
+})
 const currencySelect = ref(null)
 const rates = ref({ usd: 1 })
 const currency = ref('usd')
@@ -90,7 +94,7 @@ async function loadRates(retryButton) {
       rateNote.value = 'ratesPartial'
     } else {
       rateNote.value = retryButton ? 'ratesReady' : ''
-      if (retryButton === document.activeElement) currencySelect.value?.focus()
+      if (retryButton?.closest('details')?.contains(document.activeElement)) currencySelect.value?.focus()
     }
   } catch (error) {
     if ((error?.response?.status ?? error?.statusCode) === 429) {
@@ -285,7 +289,8 @@ const rows = computed(() => (wallet.value?.tokens || []).map((token, index) => {
 const methodRows = computed(() => summary.value.proceedsByMethod.map(row => ({
   method: row.method, label: t(row.method), count: num(row.count), amount: money(row.receivedUsd),
 })))
-const coverageVaries = computed(() => saleSizes.value.some(sale => sale.included !== selectedSale.value.included))
+const sizeCoverageNote = computed(() => saleSizes.value.some(sale => sale.included !== selectedSale.value.included)
+  ? t('sizeCoverage', { checked: rows.value.length }) : undefined)
 const searching = computed(() => !!tokenQuery.value.trim())
 const matches = computed(() => findTokens(rows.value, tokenQuery.value))
 function clearTokenSearch() {
@@ -296,7 +301,7 @@ const groups = computed(() =>
   GRADES.map(([id, title, blurb]) => {
     const items = matches.value.filter(r => r.grade === id)
     const visible = searching.value || showAll.value[id] ? items : items.filter((r, i) => i < 3 || r.exit.value >= DUST)
-    return { id, title: t(title), blurb: t(blurb), items, visible, ...summary.value.byGrade[id] }
+    return { id, title: t(title), blurb, items, visible, ...summary.value.byGrade[id] }
   }).filter(g => g.items.length),
 )
 const included = computed(() => selectedSale.value.included)
@@ -319,26 +324,23 @@ const excludedListedNote = computed(() => summary.value.excludedPricedCount
 const includesExchange = computed(() => summary.value.byGrade.exchange.count > 0)
 const headlineFigures = computed(() => {
   const groups = value => moneyGroups(value, display.value.currency, display.value.rates, language.value)
-  const figures = [{
-    kind: 'listed',
-    label: summary.value.rounded ? t('listedRounded')
-      : portion.value === 1 ? t('listedFull') : t('listedPart', { share: pct(portion.value) }),
-    amount: groups(summary.value.paper),
-  }]
-  if (includesExchange.value) {
-    figures.push({ kind: 'solana', label: t('solanaOnly'), amount: groups(summary.value.onchainReceived) })
-    figures.push({ kind: 'exchange', label: t('withExchanges'), amount: groups(summary.value.real) })
-  } else {
-    figures.push({ kind: 'sale', label: t('saleValue'), amount: groups(summary.value.real) })
-  }
-  return figures
+  return [
+    {
+      kind: 'listed',
+      label: portion.value === 1 ? t('listedFull')
+        : t(summary.value.rounded ? 'listedRounded' : 'listedPart', { share: pct(portion.value) }),
+      amount: groups(summary.value.paper),
+    },
+    {
+      kind: includesExchange.value ? 'exchange' : 'sale',
+      label: t(includesExchange.value ? 'saleNowWithExchanges' : 'saleNow'),
+      amount: groups(summary.value.real),
+    },
+  ]
 })
-const difference = computed(() => {
-  if (!(summary.value.gap > 0)) return ''
-  return t(includesExchange.value ? 'exchangeDifference' : 'difference', {
-    amount: money(summary.value.gap, { compact: true }), percent: pct(summary.value.gapPct),
-  })
-})
+function gapValues(options) {
+  return { amount: money(summary.value.gap, options), percent: pct(summary.value.gapPct) }
+}
 const exchangeNote = computed(() => includesExchange.value
   ? t('exchangeIncluded', { amount: money(summary.value.byGrade.exchange.real, { compact: true }) }) : '')
 const localTime = stamp => new Date(stamp).toLocaleString(languages[language.value].locale, { timeZoneName: 'shortOffset' })
@@ -386,12 +388,19 @@ function reason(r) {
   return t('reasonPool', { amount: money(r.reserveUsd, { compact: true }) })
 }
 
+const tokenKey = r => r.mint + (r.native ? ':native' : '')
+const isOpen = r => !!open.value[tokenKey(r)]
 function toggle(r) {
-  const k = r.mint + (r.native ? ':native' : '')
-  open.value = { ...open.value, [k]: !open.value[k] }
-  if (open.value[k] && !practice.value) loadTokenDetails(details.value, r.mint, $fetch)
+  const key = tokenKey(r)
+  open.value[key] = isOpen(r) ? null : { splitSales: false }
+  if (open.value[key] && !practice.value) loadTokenDetails(details.value, r.mint, $fetch)
 }
-const isOpen = r => !!open.value[r.mint + (r.native ? ':native' : '')]
+
+// A sale-size change can move this token into another group and replace its DOM.
+function rememberSplitPanel(r, panel) {
+  const state = open.value[tokenKey(r)]
+  if (state && panel.isConnected) state.splitSales = panel.open
+}
 
 const retryLabels = { both: 'retryTokenDetails', pools: 'retryPools', checks: 'retryChecks' }
 const detailErrors = { both: 'detailFailed', pools: 'poolsFailed', checks: 'checksFailed' }
@@ -456,7 +465,8 @@ function saveCard() {
       limited, coverage: coverage.value, coverageNotes: notes,
       excludedListedNote: excludedListedNote.value, nativeFeeNote: nativeFeeNote.value,
       refreshFailed: !!error.value,
-      difference: difference.value, exchange: exchangeNote.value, time: checkedTime.value, oldestPriceNote: oldestPriceNote.value,
+      difference: summary.value.gap > 0 ? t(includesExchange.value ? 'exchangeDifference' : 'difference', gapValues({ compact: true })) : '',
+      exchange: exchangeNote.value, time: checkedTime.value, oldestPriceNote: oldestPriceNote.value,
     })
     actionMessage.value = 'cardReady'
   } catch { actionMessage.value = 'cardFailed' }
@@ -480,12 +490,88 @@ function saveCard() {
         </label>
       </div>
     </header>
-    <p v-if="rateNote && !practice" class="hint rate-notice">
-      <span id="currency-rate-status" role="status">{{ t(ratesLoading ? 'ratesLoading' : rateNote) }}<template v-if="rateRetryNote"> {{ rateRetryNote }}</template></span>
-      <button v-if="rateNote !== 'ratesReady'" type="button" class="link" aria-describedby="currency-rate-status"
-        :aria-disabled="ratesLoading" @click="loadRates($event.currentTarget)">{{ t('retryRates') }}</button>
-    </p>
-    <main>
+    <main :class="{ result: wallet }">
+      <template v-if="wallet">
+        <h1 ref="resultTitle" tabindex="-1">{{ heading.title }}</h1>
+        <div v-if="included" class="sale-summary">
+          <WalletTotals :figures="headlineFigures" />
+          <p v-if="summary.gap !== null" class="sale-gap">{{ t('difference', gapValues()) }}</p>
+          <div v-if="summary.paper > 0 && summary.gapPct !== null" class="gap-bar" aria-hidden="true">
+            <span :style="{ width: summary.gapPct * 100 + '%' }"></span>
+          </div>
+        </div>
+        <p v-else class="empty">{{ t(emptyReason) }}</p>
+        <fieldset v-if="hasWalletSaleSizes" class="sale-sizes" :aria-description="sizeCoverageNote">
+          <legend>{{ t('portion') }}</legend>
+          <div class="size-options">
+            <label v-for="sale in saleSizes" :key="sale.portion" :class="{ selected: portion === sale.portion }">
+              <input :id="'size-choice-' + sale.portion" type="radio" name="sale-size" :value="sale.portion"
+                :checked="portion === sale.portion" :aria-label="pct(sale.portion)" @change="selectPortion(sale.portion)"
+                :aria-describedby="'size-estimate-' + sale.portion + (sale.included ? ' size-share-' + sale.portion : '')" />
+              {{ pct(sale.portion) }}
+            </label>
+          </div>
+        </fieldset>
+        <details v-if="hasWalletSaleSizes" class="size-comparison">
+          <summary>{{ t('compareSizes') }}</summary>
+          <div id="size-help">
+            <p>{{ t('sizeHelp') }}</p>
+            <p v-if="saleSizes.some(s => s.summary.rounded)">{{ t('sizeUnits') }}</p>
+            <p v-if="sizeCoverageNote" id="size-coverage">{{ sizeCoverageNote }}</p>
+            <p v-else-if="included < rows.length">{{ coverage }}</p>
+          </div>
+          <table aria-describedby="size-help">
+            <caption class="sr">{{ t('compareSizes') }}</caption>
+            <thead><tr>
+              <th scope="col">{{ t('saleSize') }}</th>
+              <th scope="col">{{ t('saleValue') }}</th>
+              <th scope="col">{{ t('shareOfListed') }}</th>
+            </tr></thead>
+            <tbody>
+              <tr v-for="sale in saleSizes" :key="sale.portion" :class="{ selected: portion === sale.portion }">
+                <th scope="row">
+                  <label :for="'size-choice-' + sale.portion">{{ pct(sale.portion) }}</label>
+                </th>
+                <td :id="'size-estimate-' + sale.portion" :colspan="sale.included ? 1 : 2">
+                  {{ sale.included ? money(sale.summary.real, { compact: true }) : t('noEstimate') }}
+                  <small v-if="sale.summary.byGrade.exchange.count">{{ t('withExchanges') }}</small>
+                  <small v-if="sizeCoverageNote">{{ t('sizeIncluded', { included: sale.included }) }}</small>
+                </td>
+                <td v-if="sale.included" :id="'size-share-' + sale.portion">
+                  {{ pct(sale.shareOfListed) }}<span class="sr"> {{ t('shareOfListed') }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </details>
+        <div class="who">
+          <span>{{ heading.label }}<template v-if="!included || wallet.holdingsCount !== rows.length"> · {{ t('holdings', { count: wallet.holdingsCount }) }}</template></span>
+          <div class="actions" role="group" :aria-label="t('walletActions')">
+            <button type="button" class="link download" :aria-label="t('saveCard')" :title="t('saveCard')" @click="saveCard">PNG</button>
+            <button v-if="wallet.tokens.length" type="button" class="link download" :aria-label="t('saveCsv')" :title="t('saveCsv')" @click="saveCsv">CSV</button>
+            <button v-if="!practice" type="button" class="link" :aria-label="t('copy')" :title="t('copy')" @click="copyLink">{{ t('copyShort') }}</button>
+            <button v-if="!practice" type="button" class="link" :aria-label="loading ? t('stopCheck') : undefined"
+              @click="loading ? stopCheck() : check(wallet.address)">{{ t(loading ? 'stopShort' : 'refresh') }}</button>
+            <button type="button" class="link" @click="reset">{{ t('another') }}</button>
+          </div>
+        </div>
+        <div role="status" aria-atomic="true">
+          <p v-if="loading || error" :class="error ? 'coverage' : 'hint'">
+            <template v-if="error === 'busyError'">{{ t('busyError') }} </template>
+            {{ t(loading ? 'refreshingAt' : 'refreshFailedAt', { time: checkedTime }) }}
+          </p>
+          <p v-if="actionMessage">{{ t(actionMessage, { share: pct(portion), time: checkedTime }) }}</p>
+        </div>
+      </template>
+      <template v-if="rateNote && !practice">
+        <p v-if="rateNote === 'ratesReady'" id="currency-rate-status" class="hint" role="status">{{ rateStatus }}</p>
+        <details v-else class="notice rate-notice">
+          <summary>{{ t(Object.keys(rates).length === 1 ? 'ratesUsdOnly' : 'ratesLimited') }} <span class="notice-more">{{ t('noticeDetails') }}</span></summary>
+          <p id="currency-rate-status" role="status">{{ rateStatus }}</p>
+          <button type="button" class="link" aria-describedby="currency-rate-status"
+            :aria-disabled="ratesLoading" @click="loadRates($event.currentTarget)">{{ t('retryRates') }}</button>
+        </details>
+      </template>
       <section v-if="!wallet && !loading" class="hero">
         <h1>{{ t('hero') }}</h1>
         <p class="lede">{{ t('intro') }}</p>
@@ -501,29 +587,27 @@ function saveCard() {
         <p v-if="error" id="check-error" class="err" role="alert">{{ t(error) }}</p>
         <p v-else-if="stoppedWallet" id="check-stopped" class="hint" role="status">{{ t('checkStopped') }}</p>
         <div class="or">
-          <button type="button" class="ghost" :disabled="connecting" @click="connectPhantom">{{ t(connecting ? 'connecting' : 'phantom') }}</button>
-          <span class="hint">{{ t('readOnly') }}</span>
+          <button type="button" class="link" :disabled="connecting" aria-describedby="phantom-access" @click="connectPhantom">{{ t(connecting ? 'connecting' : 'phantom') }}</button>
+          <span id="phantom-access" class="hint">{{ t('readOnly') }}</span>
         </div>
         <div class="or">
-          <button type="button" class="ghost" aria-describedby="practice-data" @click="startPractice()">{{ t('openPractice') }}</button>
+          <button type="button" class="link" aria-describedby="practice-data" @click="startPractice()">{{ t('openPractice') }}</button>
           <span id="practice-data" class="hint">{{ t('practiceData') }}</span>
         </div>
-        <div class="samples">
-          <span>{{ t('samples') }}</span>
-          <button v-for="s in SAMPLES" :key="s.address" type="button" @click="check(s.address)">{{ t('sample', { letter: s.letter }) }} <code>{{ shortAddress(s.address) }}</code></button>
+        <div class="samples" role="group" aria-labelledby="public-wallets">
+          <span id="public-wallets">{{ t('samples') }}</span>
+          <button v-for="s in SAMPLES" :key="s.address" type="button" class="link"
+            :aria-label="t('sample', { letter: s.letter }) + ' ' + shortAddress(s.address)" @click="check(s.address)">
+            {{ s.letter }} <code>{{ shortAddress(s.address) }}</code>
+          </button>
         </div>
         <div v-if="recent.length" class="samples recent">
           <span>{{ t('recent') }}</span>
-          <button v-for="address in recent" :key="address" type="button" :title="address" @click="check(address)">{{ shortAddress(address) }}</button>
-          <button type="button" class="link clear-history" @click="clearRecent">{{ t('clearRecent') }}</button>
+          <button v-for="address in recent" :key="address" type="button" class="link" :title="address" @click="check(address)">{{ shortAddress(address) }}</button>
+          <button type="button" class="link" @click="clearRecent">{{ t('clearRecent') }}</button>
         </div>
         <p v-if="recentMessage" class="hint" role="status">{{ t(recentMessage) }}</p>
         <SaleHelp :language="language" />
-        <ol class="how">
-          <li><b>{{ t('stepBalances') }}</b>{{ t('stepBalancesBody') }}</li>
-          <li><b>{{ t('stepPrices') }}</b>{{ t('stepPricesBody') }}</li>
-          <li><b>{{ t('stepSale') }}</b>{{ t('stepSaleBody') }}</li>
-        </ol>
       </section>
       <section v-if="loading && !wallet" class="loading">
         <div id="lookup-progress" role="status">
@@ -533,75 +617,23 @@ function saveCard() {
         </div>
         <button ref="stopButton" type="button" class="ghost" aria-describedby="lookup-progress" @click="stopCheck">{{ t('stopCheck') }}</button>
       </section>
-      <section v-if="wallet" class="result">
-        <h1 ref="resultTitle" tabindex="-1">{{ heading.title }}</h1>
-        <div class="who">
-          <span>{{ heading.label }} · {{ t('holdings', { count: wallet.holdingsCount }) }}</span>
-          <span class="actions">
-            <button type="button" class="ghost" @click="saveCard">{{ t('saveCard') }}</button>
-            <button v-if="wallet.tokens.length" type="button" class="ghost" @click="saveCsv">{{ t('saveCsv') }}</button>
-            <button v-if="!practice" type="button" class="link" @click="copyLink">{{ t('copy') }}</button>
-            <button v-if="!practice" type="button" class="link" @click="loading ? stopCheck() : check(wallet.address)">{{ t(loading ? 'stopCheck' : 'refresh') }}</button>
-            <button type="button" class="link" @click="reset">{{ t('another') }}</button>
-          </span>
-        </div>
-        <div role="status" aria-atomic="true">
-          <p v-if="loading || error" :class="error ? 'coverage' : 'hint'">
-            <template v-if="error === 'busyError'">{{ t('busyError') }} </template>
-            {{ t(loading ? 'refreshingAt' : 'refreshFailedAt', { time: checkedTime }) }}
-          </p>
-          <p v-if="actionMessage">{{ t(actionMessage, { share: pct(portion), time: checkedTime }) }}</p>
-        </div>
-        <div v-if="scan.notes.length" :class="scan.limited ? 'coverage' : 'hint'">
-          <strong v-if="scan.limited">{{ t('limited') }}</strong>
+      <template v-if="wallet">
+        <component :is="scan.limited ? 'details' : 'div'" v-if="scan.notes.length" :key="wallet.address" :class="scan.limited ? 'coverage notice' : 'hint'">
+          <summary v-if="scan.limited">
+            <strong>{{ t(scan.noticeKey, { checked: wallet.tokens.length, total: wallet.holdingsCount }) }}</strong> <span class="notice-more">{{ t('noticeDetails') }}</span>
+          </summary>
           <p v-for="note in scan.notes" :key="note">{{ note }}</p>
           <button v-if="wallet.tokenProgramAccount?.ownerAddress" type="button" class="ghost owner-check"
             :disabled="loading" @click="check(wallet.tokenProgramAccount.ownerAddress, portion)">
             {{ t('checkTokenOwner') }} <code>{{ wallet.tokenProgramAccount.ownerAddress }}</code>
           </button>
-        </div>
-        <fieldset v-if="hasWalletSaleSizes" class="sale-sizes">
-          <legend>{{ t('portion') }}</legend>
-          <p id="size-help">{{ t('sizeHelp') }} <span v-if="saleSizes.some(s => s.summary.rounded)">{{ t('sizeUnits') }}</span></p>
-          <p v-if="coverageVaries">{{ t('sizeCoverage') }}</p>
-          <p v-else-if="included < rows.length">{{ coverage }}</p>
-          <table aria-describedby="size-help">
-            <caption class="sr">{{ t('portion') }}</caption>
-            <thead><tr>
-              <th scope="col">{{ t('saleSize') }}</th>
-              <th scope="col">{{ t('saleValue') }}</th>
-              <th scope="col">{{ t('shareOfListed') }}</th>
-            </tr></thead>
-            <tbody>
-              <tr v-for="sale in saleSizes" :key="sale.portion" :class="{ selected: portion === sale.portion }">
-                <th scope="row">
-                  <label>
-                    <input type="radio" name="sale-size" :value="sale.portion" :checked="portion === sale.portion" @change="selectPortion(sale.portion)"
-                      :aria-describedby="'size-estimate-' + sale.portion + (sale.included ? ' size-share-' + sale.portion : '')" />
-                    {{ pct(sale.portion) }}
-                  </label>
-                </th>
-                <td :id="'size-estimate-' + sale.portion" :colspan="sale.included ? 1 : 2">
-                  {{ sale.included ? money(sale.summary.real, { compact: true }) : t('noEstimate') }}
-                  <small v-if="sale.summary.byGrade.exchange.count">{{ t('withExchanges') }}</small>
-                  <small v-if="coverageVaries">{{ t('coverage', { included: sale.included, checked: rows.length }) }}</small>
-                </td>
-                <td v-if="sale.included" :id="'size-share-' + sale.portion">
-                  {{ pct(sale.shareOfListed) }}<span class="sr"> {{ t('shareOfListed') }}</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </fieldset>
-        <p v-if="emptyReason" class="empty">{{ t(emptyReason) }}</p>
+        </component>
         <template v-if="included">
-          <WalletTotals :figures="headlineFigures" />
-          <div v-if="summary.paper > 0 && summary.gapPct !== null" class="bar" aria-hidden="true">
-            <i class="ok" :style="{ width: (1 - summary.gapPct) * 100 + '%' }"></i>
-          </div>
           <div class="gap">
-            <b v-if="difference">{{ difference }}</b>
             {{ coverage }}
+            <dl v-if="includesExchange" class="market-scope">
+              <div class="fig solana"><dt>{{ t('solanaOnly') }}</dt><dd>{{ money(summary.onchainReceived) }}</dd></div>
+            </dl>
             <span v-if="exchangeNote" class="viaex">{{ exchangeNote }}</span>
             <details class="estimate-methods">
               <summary>{{ t('methodsTitle') }}</summary>
@@ -670,12 +702,12 @@ function saveCard() {
         <div v-for="g in groups" :key="g.id" class="group" :class="g.id">
           <div class="ghead">
             <h2><span class="dot" aria-hidden="true"></span>{{ g.title }} <span class="count">{{ g.items.length }}</span></h2>
-            <div v-if="!searching && g.id !== 'nomarket'" class="gsum">
+            <div v-if="!searching && g.id !== 'nomarket' && g.items.length > 1" class="gsum">
               <span>{{ t('listed') }} · {{ money(g.paper, { compact: true }) }}</span>
               <b>{{ t('estimated') }} · {{ money(g.real, { compact: true }) }}</b>
             </div>
           </div>
-          <p class="gblurb">{{ g.blurb }}</p>
+          <p v-if="g.blurb" class="gblurb">{{ t(g.blurb) }}</p>
           <ul class="rows">
             <li v-for="r in g.visible" :key="r.mint" :class="{ open: isOpen(r) }">
               <button type="button" class="row" :id="'token-' + r.mint" :aria-expanded="isOpen(r)" :aria-controls="isOpen(r) ? 'detail-' + r.mint : undefined" @click="toggle(r)">
@@ -712,8 +744,9 @@ function saveCard() {
                   <p class="hint">{{ t('poolLimitBasis', { fee: pct(SWAP_FEE) }) }}</p>
                 </section>
                 <TradingVolume v-if="!r.nonTransferable" :token="r" :sale="r.exit" :display="display" :language="language" />
-                <section v-if="!r.nonTransferable && !r.exit.belowUnit" class="split-sales">
-                  <h3>{{ t('splitTitle') }}</h3>
+                <details v-if="!r.nonTransferable && !r.exit.belowUnit" class="split-sales"
+                  :open="open[tokenKey(r)].splitSales" @toggle="rememberSplitPanel(r, $event.currentTarget)">
+                  <summary><h3>{{ t('splitTitle') }}</h3></summary>
                   <template v-if="r.splits">
                     <table class="pools">
                       <caption>{{ t('splitTotal', { amount: r.saleAmount, symbol: r.symbol }) }}</caption>
@@ -734,10 +767,11 @@ function saveCard() {
                       </tbody>
                     </table>
                     <p v-if="r.splits.some(sale => sale.uneven)" class="hint">{{ t('splitUnits') }}</p>
-                    <p class="hint">{{ t('splitLimit') }} {{ t('splitModel') }}</p>
+                    <p class="hint">{{ t('splitLimit') }}</p>
+                    <p class="hint">{{ t('splitModel') }}</p>
                   </template>
                   <p v-else>{{ t('splitMissing') }}</p>
-                </section>
+                </details>
                 <template v-if="details[r.mint]">
                   <ul v-if="safetyChips(details[r.mint].safety).length" class="chips" :aria-label="t('tokenChecks')">
                     <li v-for="c in safetyChips(details[r.mint].safety)" :key="c.text" :class="{ good: c.ok === true, bad: c.ok === false }">{{ c.text }}</li>
@@ -772,7 +806,7 @@ function saveCard() {
           <button v-if="g.items.length > g.visible.length" type="button" class="more" @click="showAll = { ...showAll, [g.id]: true }">{{ t('showAll', { count: g.items.length }) }}</button>
         </div>
         <p v-if="!practice" class="note">{{ t('limits') }}</p>
-      </section>
+      </template>
     </main>
     <footer v-if="!practice">
       <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">{{ t('credit') }}</a>

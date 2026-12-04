@@ -41,12 +41,16 @@ export function walletCoverage(wallet, language, { forCard = false } = {}) {
     notes.push(counted ? t('volumeCoverage', volume) : t('partialVolume'))
   }
   if (retryNote) notes.push(retryNote)
+  let noticeKey = wallet?.partial ? 'missingPrices' : null
+  if (wallet?.balancesPartial) noticeKey = noticeKey ? 'limited' : 'incompleteBalances'
+  if (wallet?.volumePartial) noticeKey = noticeKey ? 'limited' : 'missingVolume'
+  if (omitted?.unavailable > 0 || omitted?.overLimit > 0) noticeKey = noticeKey ? 'limited' : 'unverifiedSupply'
   if (wallet?.truncated) {
     const total = wallet.holdingsCount
-    notes.push(Number.isSafeInteger(total) && total > tokens.length
-      ? t('truncated', { checked: tokens.length, total }) : t('scanStopped'))
+    const counted = Array.isArray(wallet.tokens) && Number.isSafeInteger(total) && total > tokens.length
+    const countInTitle = counted && !noticeKey && !forCard
+    noticeKey = countInTitle ? 'scanCount' : 'limited'
+    notes.push(counted && !countInTitle ? t('truncated', { checked: tokens.length, total }) : t('scanStopped'))
   }
-  const limited = Boolean(wallet?.balancesPartial || wallet?.partial || wallet?.volumePartial ||
-    wallet?.truncated || omitted?.unavailable > 0 || omitted?.overLimit > 0)
-  return { limited, notes, hasSupplyOmissions: supplyNotes.length > 0 }
+  return { limited: noticeKey !== null, noticeKey, notes, hasSupplyOmissions: supplyNotes.length > 0 }
 }
