@@ -14,8 +14,11 @@ Run these commands from this folder with Node 22.22 or newer and npm.
 
 ```sh
 npm ci
+cp .env.example .env   # optional: add a CoinGecko key and your own Solana RPC URL
 npm run dev
 ```
+
+The app runs without a key on CoinGecko’s public endpoints, with tighter rate limits. In `.env`, `COINGECKO_API_KEY` takes a hackathon, paid or Demo key (set `COINGECKO_API_PLAN=demo` for a Demo key), and `SOLANA_RPC_URL` takes your own RPC endpoint. Keys stay on the server and never reach the browser.
 
 Open the local URL and choose **Try a practice wallet**, then **25%**. The 25 SAMPLE tokens are listed at **$25.00** and could sell for **$19.94**, a **$5.06** gap.
 
@@ -42,17 +45,28 @@ npm run replay -- --no-route
 
 The quote covers 100 tokens, so both 25-token sales use the pool model. Run `npm test` for offline tests.
 
-## CoinGecko endpoints
+## How CoinGecko API is used
 
-Core paths start at `/api/v3`. Onchain paths start at `/api/v3/onchain`, or GeckoTerminal’s `/api/v2` without a key.
+Every number on the screen comes from CoinGecko data. Core paths start at `/api/v3`. Onchain paths start at `/api/v3/onchain`, or GeckoTerminal’s `/api/v2` without a key.
 
-| API | Endpoint | What ExitCheck reads |
+| API | Endpoint | What ExitCheck does with it |
 |---|---|---|
-| Onchain | `/networks/solana/tokens/multi/{addresses}` | Token prices, total pool value and 24-hour volume |
-| Onchain | `/networks/solana/tokens/{mint}/info` | Whether token accounts can be frozen |
-| Onchain | `/networks/solana/tokens/{mint}/pools` | Token price and value held in each pool |
-| Core | `/coins/markets` | Global 24-hour trading volume |
-| Core | `/simple/price` | USDC prices for converting USD to the display currency |
+| Onchain | `/networks/solana/tokens/multi/{addresses}` | Price, pool reserve and 24-hour volume for every token in the wallet, 30 addresses per call. Price times balance is the listed value. The reserve drives the sale estimate. |
+| Onchain | `/networks/solana/tokens/{mint}/info` | Mint and freeze authority, holder count, share held by the top 10 wallets and the GeckoTerminal score, shown when you open a token. |
+| Onchain | `/networks/solana/tokens/{mint}/pools` | Up to five pools with their reserve, 24-hour volume and pool price. Each row models the same sale in that pool. |
+| Core | `/coins/markets` | Global 24-hour volume. A token that is hard to sell on Solana but trades heavily elsewhere is labelled “May sell for more on an exchange”. |
+| Core | `/simple/price` | USDC prices in 15 currencies for display. |
+
+A pool’s reserve counts its own balance of the token at the listed price. When a pool reports more than twice the token-wide reserve, ExitCheck shows both figures and uses the smaller one, so a pool that holds little besides the token cannot inflate the estimate.
+
+Market data is credited to CoinGecko next to the results, with the time each price was received. A token without a usable price stays out of both totals.
+
+## How Solana is used
+
+- **Onchain balances.** The server reads the address on Solana mainnet over JSON-RPC: `getAccountInfo` for native SOL and the account type, `getTokenAccountsByOwner` for both the Token and Token-2022 programs (including tokens marked non-transferable), and `getMultipleAccounts` to check the supply of single-unit holdings so one-of-one tokens are set aside. Balances of the same mint are added together.
+- **Wallet connection.** Phantom can supply the address with one click. ExitCheck asks for the public key only and never requests a signature.
+- **Sale quotes.** For the largest holdings, a Jupiter quote for the full balance replaces the pool model, so the estimate reflects real Solana routes.
+- **Matching.** Each holding is matched to CoinGecko by mint address on the `solana` network.
 
 ## How the estimate works
 
@@ -65,3 +79,7 @@ Core paths start at `/api/v3`. Onchain paths start at `/api/v3/onchain`, or Geck
 The scan covers up to 600 eligible holdings. Tokens without a usable price stay outside both totals. [Sample card showing missing data](docs/limited-data-card-example.png)
 
 Prices can change, and trading volume cannot guarantee a buyer. Network, transfer and withdrawal fees can reduce the actual payout.
+
+## Built for Long Tail
+
+ExitCheck was built from scratch for the Long Tail hackathon by CoinGecko API and Superteam (Consumer Apps track). The first commit is dated 2 December 2026.
