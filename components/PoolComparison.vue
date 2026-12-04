@@ -47,12 +47,17 @@ const money = (usd, compact = false) => formatMoney(usd, props.display.currency,
             <small v-if="pool.usesPoolPrice">{{ t('poolUnitPrice', { price: money(pool.tokenPriceUsd) }) }}</small>
             <small v-else-if="comparison.usesPoolPrices && comparison.listedUsd !== null">{{ t('poolWalletBasis', { amount: money(comparison.listedUsd) }) }}</small>
           </th>
-          <td>{{ money(pool.reserveUsd, true) }}</td>
+          <td v-if="pool.usableReserveUsd !== undefined">
+            {{ money(pool.usableReserveUsd, true) }}
+            <small>{{ t('poolReported', { amount: money(pool.reserveUsd, true) }) }}</small>
+          </td>
+          <td v-else>{{ money(pool.reserveUsd, true) }}</td>
           <td>{{ money(pool.volume24hUsd, true) }}</td>
           <td v-if="showSale">{{ money(pool.receivedUsd) }}</td>
         </tr>
       </tbody>
     </table>
+    <p v-if="comparison.oneSided" class="hint one-sided">{{ t('poolOneSided') }}</p>
     <p v-if="showSale" class="hint">{{ t(comparison.usesPoolPrices ? 'poolPriceNote' : 'poolSaleNote', { fee: formatPercent(SWAP_FEE, language) }) }}</p>
   </div>
 </template>

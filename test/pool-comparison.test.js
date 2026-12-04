@@ -48,8 +48,38 @@ test('quotes and exchange volume affect wallet totals independently from single-
     const sale = exitForPortion(token)
     assert.equal(sale.via, route)
     assert.equal(sale.received.toFixed(2), proceeds)
-    assert.deepEqual(comparePoolSales(token, sale, samplePools).rows.map(r => r.receivedUsd.toFixed(2)), ['44.31', '16.62'])
+    // A reported zero across all pools overrides what a single pool lists.
+    const rows = token.reserveUsd === 0 ? ['0.00', '0.00'] : ['44.31', '16.62']
+    assert.deepEqual(comparePoolSales(token, sale, samplePools).rows.map(r => r.receivedUsd.toFixed(2)), rows)
   }
+})
+
+test('a pool that mostly holds the token itself uses the token-wide reserve', () => {
+  // Reported by CoinGecko for one dead pool: $49.9M listed in the pool, $3.82 tradable for the token.
+  const token = { amount: 1999999636, rawAmount: '1999999636000000', decimals: 6, priceUsd: 0.000273305609,
+    paperUsd: 546611.12, hasMarket: true, reserveUsd: 3.815718579451949 }
+  const pools = [{ address: 'one-sided', reserveUsd: 49925405.6966, tokenPriceUsd: 0.000273305609 }]
+  const sale = exitForPortion(token)
+  const comparison = comparePoolSales(token, sale, pools)
+  assert.equal(comparison.oneSided, true)
+  assert.equal(comparison.rows[0].usableReserveUsd, token.reserveUsd)
+  assert.equal(comparison.rows[0].reserveUsd, 49925405.6966)
+  // The single-pool row now agrees with the wallet estimate instead of showing $533K.
+  assert.equal(comparison.rows[0].receivedUsd.toFixed(2), sale.received.toFixed(2))
+  assert.equal(sale.received.toFixed(2), '1.90')
+})
+
+test('pools near the token-wide reserve keep their reported value', () => {
+  // dogwifhat: the largest pool lists $3.83M while the token-wide reserve is $2.61M.
+  const token = { amount: 100, rawAmount: '100', decimals: 0, priceUsd: 1, paperUsd: 100, hasMarket: true, reserveUsd: 2614953 }
+  const pools = [{ address: 'deep', reserveUsd: 3828574 }, { address: 'unknown', reserveUsd: null }]
+  const comparison = comparePoolSales(token, exitForPortion(token), pools)
+  assert.equal(comparison.oneSided, false)
+  assert.deepEqual(comparison.rows.map(row => row.usableReserveUsd), [undefined, undefined])
+  // Without a token-wide reserve there is nothing to compare a pool with.
+  const { reserveUsd, ...unknown } = token
+  assert.equal(comparePoolSales({ ...unknown, quote: { receivedUsd: 90 } }, exitForPortion({ ...unknown, quote: { receivedUsd: 90 } }),
+    [{ address: 'only', reserveUsd: 5000 }]).oneSided, false)
 })
 
 test('a transfer restriction or a missing price still allows viewing pool facts without sale estimates', () => {

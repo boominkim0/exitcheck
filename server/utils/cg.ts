@@ -16,12 +16,23 @@ function hosts(): { core: string; onchain: string; headers: Record<string, strin
 
 export const cgSource = () => hosts().source
 
+// Paid and hackathon keys allow 500 calls a minute and Demo keys 30. Keyless public endpoints allow far fewer.
+// Each default leaves room for other server instances that share the same key.
+function requestsPerMinute() {
+  const cfg = useRuntimeConfig()
+  const configured = cfg.coingeckoRequestsPerMinute || process.env.COINGECKO_REQUESTS_PER_MINUTE
+  if (configured) return configured
+  const key = cfg.coingeckoApiKey || process.env.COINGECKO_API_KEY
+  const plan = cfg.coingeckoApiPlan || process.env.COINGECKO_API_PLAN || 'pro'
+  return !key ? 10 : plan === 'demo' ? 25 : 300
+}
+
 let client: ReturnType<typeof createMarketClient> | undefined
 type ResponseCheck = (data: any) => boolean
 async function readMarket(url: string, headers: HeadersInit, ttlMs: number, accept?: ResponseCheck, reuseCached?: ResponseCheck) {
   client ??= createMarketClient({
     includeReceivedAt: true,
-    perMinute: useRuntimeConfig().coingeckoRequestsPerMinute || process.env.COINGECKO_REQUESTS_PER_MINUTE,
+    perMinute: requestsPerMinute(),
     fetchJson: (path: string, auth: HeadersInit) => $fetch(path, {
       headers: auth, timeout: 10000, retry: 0, redirect: 'manual', // Cloudflare Workers do not support redirect: 'error'
     }),

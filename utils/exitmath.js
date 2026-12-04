@@ -370,18 +370,29 @@ function listedSaleValue(sale) {
   return value > 0 ? value : null
 }
 
+// A pool's reported value counts its own balance of the token at the listed price.
+// A pool that holds little else can report millions while almost nothing is there to pay a seller.
+// When a pool reports more than this multiple of the token's reserve across all pools, use that reserve.
+export const ONE_SIDED_POOL_RATIO = 2
+
 export function comparePoolSales(token, sale, pools) {
   const listedUsd = token.nonTransferable ? null : listedSaleValue(sale)
   const quantity = token.nonTransferable || sale.belowUnit ? null : marketNumber(sale.amount)
+  const tokenReserve = marketNumber(token.reserveUsd)
   const rows = pools.map(pool => {
-    const reserve = marketNumber(pool.reserveUsd)
+    const reported = marketNumber(pool.reserveUsd)
+    const oneSided = reported !== null && tokenReserve !== null && reported > tokenReserve * ONE_SIDED_POOL_RATIO
+    const reserve = oneSided ? tokenReserve : reported
     const price = marketNumber(pool.tokenPriceUsd)
     const usesPoolPrice = quantity > 0 && price > 0
     const value = usesPoolPrice ? marketNumber(quantity * price) : listedUsd
     const receivedUsd = value > 0 && reserve !== null ? estimateExit(value, reserve).received : null
-    return { ...pool, ...(usesPoolPrice && { usesPoolPrice }), receivedUsd }
+    return { ...pool, ...(usesPoolPrice && { usesPoolPrice }), ...(oneSided && { usableReserveUsd: reserve }), receivedUsd }
   })
-  return { listedUsd, rows, usesPoolPrices: rows.some(row => row.usesPoolPrice) }
+  return {
+    listedUsd, rows, usesPoolPrices: rows.some(row => row.usesPoolPrice),
+    oneSided: rows.some(row => row.usableReserveUsd !== undefined),
+  }
 }
 
 export function compareTradingVolume(token, sale) {
